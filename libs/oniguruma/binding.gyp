@@ -17,7 +17,10 @@
             '-w',
           ],
           # GCC >= 14 turns these old-C diagnostics into hard errors (regparse.c callbacks)
+          # GCC >= 15 defaults to C23, where `int (*f)()` means `(void)`: the K&R-style
+          # callbacks in st.c/regparse.c then fail. Build this C code as C17.
           'cflags_c': [
+            '-std=gnu17',
             '-Wno-error=incompatible-pointer-types',
             '-Wno-error=implicit-function-declaration',
             '-Wno-error=int-conversion',
