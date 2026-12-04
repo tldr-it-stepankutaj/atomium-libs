@@ -18,3 +18,9 @@ Windows and publishes tarballs is NOT written yet.
 Linux and Windows (Linux/Windows may fail, see `PATCHES.md`). Pushing a tag publishes the tarballs as a GitHub Release:
 
     git tag v1.0.0 && git push --tags
+
+## GitHub Packages (npm)
+Every push to `main` also publishes the libraries as `@tldr-it-stepankutaj/<name>` (e.g. `@tldr-it-stepankutaj/git-utils`,
+`@atom/watcher` -> `@tldr-it-stepankutaj/atom-watcher`). Consume them with an npm alias, e.g. in `package.json`:
+`"git-utils": "npm:@tldr-it-stepankutaj/git-utils@1.0.0"` plus `.npmrc`:
+`@tldr-it-stepankutaj:registry=https://npm.pkg.github.com`.

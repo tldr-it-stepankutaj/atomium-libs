@@ -1,6 +1,7 @@
 #ifndef SUPERSTRING_TEXT_H_
 #define SUPERSTRING_TEXT_H_
 
+#include <cstdint>
 #include <istream>
 #include <functional>
 #include <vector>
