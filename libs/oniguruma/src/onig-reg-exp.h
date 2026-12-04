@@ -2,6 +2,7 @@
 #define SRC_ONIG_REG_EXP_H_
 
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "onig-result.h"
@@ -23,6 +24,7 @@ class OnigRegExp {
 
   shared_ptr<OnigResult> Search(const char* data, size_t position, size_t end);
 
+  std::mutex mutex_;  // guards the search cache (a scanner may be searched from several threads)
   string source_;
   regex_t* regex_;
 

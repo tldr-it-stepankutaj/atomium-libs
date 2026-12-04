@@ -1,38 +1,35 @@
 #ifndef SRC_ONIG_SCANNER_H_
 #define SRC_ONIG_SCANNER_H_
 
-#include "nan.h"
-#include "onig-string.h"
-#include "onig-result.h"
-#include "onig-reg-exp.h"
-#include "onig-searcher.h"
+#include <napi.h>
 
-using ::v8::Array;
-using ::v8::Function;
-using ::v8::Local;
-using ::v8::Number;
-using ::v8::Object;
-using ::v8::String;
-using ::v8::Value;
+#include <memory>
+#include <vector>
+
+#include "onig-reg-exp.h"
+#include "onig-result.h"
+#include "onig-searcher.h"
+#include "onig-string.h"
 
 using ::std::shared_ptr;
 using ::std::vector;
 
-class OnigScanner : public node::ObjectWrap {
+// Per-environment data (a process may load the addon in several worker threads / contexts).
+struct OnigAddonData {
+  Napi::FunctionReference onigStringCtor;
+};
+
+class OnigScanner : public Napi::ObjectWrap<OnigScanner> {
  public:
-  static void Init(Local<Object> target);
+  static Napi::Function Init(Napi::Env env);
+  explicit OnigScanner(const Napi::CallbackInfo& info);
+
+  // { index, captureIndices: [{index, start, end, length}, ...] } or null
+  static Napi::Value ResultToJs(Napi::Env env, OnigResult* result, const OnigString* source);
 
  private:
-  static NAN_METHOD(New);
-  static NAN_METHOD(FindNextMatch);
-  static NAN_METHOD(FindNextMatchSync);
-  explicit OnigScanner(Local<Array> sources);
-  ~OnigScanner();
-
-  void FindNextMatch(Local<String> v8String, Local<Number> v8StartLocation, Local<Function> v8Callback);
-  Local<Value> FindNextMatchSync(OnigString* onigString, Local<Number> v8StartLocation);
-  Local<Value> FindNextMatchSync(Local<String> v8String, Local<Number> v8StartLocation);
-  static Local<Value> CaptureIndicesForMatch(OnigResult* result, OnigString* source);
+  Napi::Value FindNextMatch(const Napi::CallbackInfo& info);
+  Napi::Value FindNextMatchSync(const Napi::CallbackInfo& info);
 
   vector<shared_ptr<OnigRegExp>> regExps;
   shared_ptr<OnigSearcher> searcher;

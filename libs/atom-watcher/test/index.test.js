@@ -1,4 +1,4 @@
-/* eslint-dev mocha */
+require('./global')
 const fs = require('fs-extra')
 
 const { Fixture } = require('./helper')
@@ -13,8 +13,8 @@ describe('exported functions', function () {
     await fixture.log()
   })
 
-  afterEach(async function () {
-    await fixture.after(this.currentTest)
+  afterEach(async function (t) {
+    await fixture.after(t)
   })
 
   describe('watchPath()', function () {

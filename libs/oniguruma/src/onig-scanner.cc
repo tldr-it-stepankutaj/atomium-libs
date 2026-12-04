@@ -1,119 +1,106 @@
 #include "onig-scanner.h"
+
+#include <memory>
+#include <stdexcept>
+
 #include "onig-scanner-worker.h"
 
-using ::v8::FunctionTemplate;
-using ::v8::Context;
-
-void OnigScanner::Init(Local<Object> target) {
-  Local<FunctionTemplate> tpl = Nan::New<FunctionTemplate>(OnigScanner::New);
-  tpl->SetClassName(Nan::New<String>("OnigScanner").ToLocalChecked());
-  tpl->InstanceTemplate()->SetInternalFieldCount(1);
-  Local<Context> context = Nan::GetCurrentContext();
-  v8::Isolate* isolate = v8::Isolate::GetCurrent();
-  tpl->PrototypeTemplate()->Set(isolate, "_findNextMatch", Nan::New<FunctionTemplate>(OnigScanner::FindNextMatch));
-  tpl->PrototypeTemplate()->Set(isolate, "_findNextMatchSync", Nan::New<FunctionTemplate>(OnigScanner::FindNextMatchSync));
-  Nan::Set(target, Nan::New<String>("OnigScanner").ToLocalChecked(), tpl->GetFunction(context).ToLocalChecked());
+Napi::Function OnigScanner::Init(Napi::Env env) {
+  return DefineClass(env, "OnigScanner", {
+    InstanceMethod("_findNextMatch", &OnigScanner::FindNextMatch),
+    InstanceMethod("_findNextMatchSync", &OnigScanner::FindNextMatchSync),
+  });
 }
 
-void InitModule(Local<Object> target) {
-  OnigScanner::Init(target);
-  OnigString::Init(target);
-}
-
-NODE_MODULE(onig_scanner, InitModule)
-
-NAN_METHOD(OnigScanner::New) {
-  Nan::HandleScope scope;
-  OnigScanner* scanner = new OnigScanner(Local<Array>::Cast(info[0]));
-  scanner->Wrap(info.This());
-  info.GetReturnValue().SetUndefined();
-}
-
-NAN_METHOD(OnigScanner::FindNextMatchSync) {
-  Nan::HandleScope scope;
-  OnigScanner* scanner = node::ObjectWrap::Unwrap<OnigScanner>(info.This());
-
-  Local<Object> param1 = Local<Object>::Cast(info[0]);
-  Local<Number> param2 = Local<Number>::Cast(info[1]);
-  Local<Value> result;
-
-  if (param1->IsString()) {
-    Local<String> v8String = Local<String>::Cast(info[0]);
-    result = scanner->FindNextMatchSync(v8String, param2);
-  } else {
-    OnigString* onigString = node::ObjectWrap::Unwrap<OnigString>(info[0].As<Object>());
-    result = scanner->FindNextMatchSync(onigString, param2);
+OnigScanner::OnigScanner(const Napi::CallbackInfo& info) : Napi::ObjectWrap<OnigScanner>(info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 1 || !info[0].IsArray()) {
+    throw Napi::TypeError::New(env, "Argument must be an array of regular expression sources");
   }
-
-  info.GetReturnValue().Set(result);
-}
-
-NAN_METHOD(OnigScanner::FindNextMatch) {
-  Nan::HandleScope scope;
-  OnigScanner* scanner = node::ObjectWrap::Unwrap<OnigScanner>(info.This());
-  scanner->FindNextMatch(Local<String>::Cast(info[0]), Local<Number>::Cast(info[1]), Local<Function>::Cast(info[2]));
-  info.GetReturnValue().SetUndefined();
-}
-
-OnigScanner::OnigScanner(Local<Array> sources) {
-  int length = sources->Length();
+  Napi::Array sources = info[0].As<Napi::Array>();
+  uint32_t length = sources.Length();
   regExps.resize(length);
-
-  Local<Context> context = Nan::GetCurrentContext();
-  for (int i = 0; i < length; i++) {
-    Nan::Utf8String utf8Value(sources->Get(context, i).ToLocalChecked());
-    regExps[i] = shared_ptr<OnigRegExp>(new OnigRegExp(string(*utf8Value)));
+  for (uint32_t i = 0; i < length; i++) {
+    std::string source = sources.Get(i).ToString().Utf8Value();
+    try {
+      regExps[i] = shared_ptr<OnigRegExp>(new OnigRegExp(source));
+    } catch (const std::runtime_error& e) {
+      throw Napi::Error::New(env, e.what());
+    }
   }
-
   searcher = shared_ptr<OnigSearcher>(new OnigSearcher(regExps));
 }
 
-OnigScanner::~OnigScanner() {}
-
-void OnigScanner::FindNextMatch(Local<String> v8String, Local<Number> v8StartLocation, Local<Function> v8Callback) {
-  int charOffset = v8StartLocation->Value();
-  Nan::Callback *callback = new Nan::Callback(v8Callback);
-
-  OnigScannerWorker *worker = new OnigScannerWorker(callback, regExps, v8String, charOffset);
-  Nan::AsyncQueueWorker(worker);
-}
-
-Local<Value> OnigScanner::FindNextMatchSync(Local<String> v8String, Local<Number> v8StartLocation) {
-  OnigString* source = new OnigString(v8String);
-  Local<Value> r = FindNextMatchSync(source, v8StartLocation);
-  delete source;
-  return r;
-}
-
-Local<Value> OnigScanner::FindNextMatchSync(OnigString* source, Local<Number> v8StartLocation) {
-  int charOffset = v8StartLocation->Value();
-
-  shared_ptr<OnigResult> bestResult = searcher->Search(source, charOffset);
-  if (bestResult != NULL) {
-    Local<Object> result = Nan::New<Object>();
-    Nan::Set(result, Nan::New<String>("index").ToLocalChecked(), Nan::New<Number>(bestResult->Index()));
-    Nan::Set(result, Nan::New<String>("captureIndices").ToLocalChecked(), CaptureIndicesForMatch(bestResult.get(), source));
-    return result;
-  } else {
-    return Nan::Null();
-  }
-}
-
-Local<Value> OnigScanner::CaptureIndicesForMatch(OnigResult* result, OnigString* source) {
+Napi::Value OnigScanner::ResultToJs(Napi::Env env, OnigResult* result, const OnigString* source) {
   int resultCount = result->Count();
-  Local<Array> captures = Nan::New<Array>(resultCount);
-
+  Napi::Array captures = Napi::Array::New(env, resultCount);
   for (int index = 0; index < resultCount; index++) {
     int captureStart = source->ConvertUtf8OffsetToUtf16(result->LocationAt(index));
     int captureEnd = source->ConvertUtf8OffsetToUtf16(result->LocationAt(index) + result->LengthAt(index));
 
-    Local<Object> capture = Nan::New<Object>();
-    Nan::Set(capture, Nan::New<String>("index").ToLocalChecked(), Nan::New<Number>(index));
-    Nan::Set(capture, Nan::New<String>("start").ToLocalChecked(), Nan::New<Number>(captureStart));
-    Nan::Set(capture, Nan::New<String>("end").ToLocalChecked(), Nan::New<Number>(captureEnd));
-    Nan::Set(capture, Nan::New<String>("length").ToLocalChecked(), Nan::New<Number>(captureEnd - captureStart));
-    Nan::Set(captures, index, capture);
+    Napi::Object capture = Napi::Object::New(env);
+    capture.Set("index", Napi::Number::New(env, index));
+    capture.Set("start", Napi::Number::New(env, captureStart));
+    capture.Set("end", Napi::Number::New(env, captureEnd));
+    capture.Set("length", Napi::Number::New(env, captureEnd - captureStart));
+    captures.Set(static_cast<uint32_t>(index), capture);
   }
 
-  return captures;
+  Napi::Object match = Napi::Object::New(env);
+  match.Set("index", Napi::Number::New(env, result->Index()));
+  match.Set("captureIndices", captures);
+  return match;
 }
+
+Napi::Value OnigScanner::FindNextMatchSync(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 2 || !info[1].IsNumber()) throw Napi::TypeError::New(env, "Start position must be a number");
+  int charOffset = info[1].As<Napi::Number>().Int32Value();
+
+  std::unique_ptr<OnigString> temporary;
+  OnigString* source;
+  if (info[0].IsString()) {
+    temporary.reset(new OnigString(info[0].As<Napi::String>()));
+    source = temporary.get();
+  } else {
+    Napi::Function ctor = env.GetInstanceData<OnigAddonData>()->onigStringCtor.Value();
+    if (!info[0].IsObject() || !info[0].As<Napi::Object>().InstanceOf(ctor)) {
+      throw Napi::TypeError::New(env, "First argument must be a string or an OnigString");
+    }
+    source = OnigStringWrap::Unwrap(info[0].As<Napi::Object>())->string();
+  }
+
+  try {
+    shared_ptr<OnigResult> bestResult = searcher->Search(source, charOffset);
+    if (bestResult == nullptr) return env.Null();
+    return ResultToJs(env, bestResult.get(), source);
+  } catch (const std::runtime_error& e) {
+    throw Napi::Error::New(env, e.what());
+  }
+}
+
+Napi::Value OnigScanner::FindNextMatch(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 3 || !info[1].IsNumber() || !info[2].IsFunction()) {
+    throw Napi::TypeError::New(env, "Expected (string, startPosition, callback)");
+  }
+  // An OnigString object is accepted too (its toString() returns the content).
+  Napi::String string = info[0].IsString() ? info[0].As<Napi::String>() : info[0].ToString();
+  int charOffset = info[1].As<Napi::Number>().Int32Value();
+
+  OnigScannerWorker* worker = new OnigScannerWorker(info[2].As<Napi::Function>(), regExps, string, charOffset);
+  worker->Queue();
+  return env.Undefined();
+}
+
+Napi::Object InitModule(Napi::Env env, Napi::Object exports) {
+  OnigAddonData* data = new OnigAddonData();
+  env.SetInstanceData(data);
+  Napi::Function onigString = OnigStringWrap::Init(env);
+  data->onigStringCtor = Napi::Persistent(onigString);
+  exports.Set("OnigScanner", OnigScanner::Init(env));
+  exports.Set("OnigString", onigString);
+  return exports;
+}
+
+NODE_API_MODULE(onig_scanner, InitModule)

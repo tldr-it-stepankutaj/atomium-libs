@@ -1,3 +1,4 @@
+require('./global')
 const fs = require('fs-extra')
 const { Fixture } = require('./helper')
 
@@ -10,8 +11,8 @@ describe('unwatching a directory', function () {
     await fixture.log()
   })
 
-  afterEach(async function () {
-    await fixture.after(this.currentTest)
+  afterEach(async function (t) {
+    await fixture.after(t)
   })
 
   it('unwatches a previously watched directory', async function () {

@@ -1,19 +1,19 @@
 #include <map>
 #include <memory>
-#include <nan.h>
+#include <napi.h>
 #include <set>
 #include <string>
 #include <utility>
 #include <uv.h>
-#include <v8.h>
 #include <vector>
 
 #include "hub.h"
 #include "log.h"
+#include "main_notifier.h"
 #include "message.h"
-#include "nan/all_callback.h"
-#include "nan/async_callback.h"
-#include "nan/functional_callback.h"
+#include "napi/all_callback.h"
+#include "napi/async_callback.h"
+#include "napi/functional_callback.h"
 #include "polling/polling_thread.h"
 #include "result.h"
 #include "status.h"
@@ -28,37 +28,24 @@ using std::shared_ptr;
 using std::string;
 using std::unique_ptr;
 using std::vector;
-using v8::Array;
-using v8::Local;
-using v8::Number;
-using v8::Object;
-using v8::String;
-using v8::Uint32;
-using v8::Value;
-
-void handle_events_helper(uv_async_t * /*handle*/)
-{
-  Hub::get()->handle_events();
-}
 
 Hub *Hub::the_hub = nullptr;
 
-Hub::Hub() :
-  worker_thread(&event_handler),
-  polling_thread(&event_handler),
+Hub::Hub(Napi::Env env) :
+  env{env},
+  notifier(env, [this]() { handle_events(); }),
+  worker_thread(&notifier),
+  polling_thread(&notifier),
   next_command_id{NULL_COMMAND_ID + 1},
   next_channel_id{NULL_CHANNEL_ID + 1},
   next_request_id{NULL_REQUEST_ID + 1}
 {
-  int err;
-
   report_errable(worker_thread);
   report_errable(polling_thread);
 
-  err = uv_async_init(uv_default_loop(), &event_handler, handle_events_helper);
-  if (err != 0) {
-    report_uv_error(err);
-  }
+  // Stop the worker threads from touching the (node-owned) thread-safe function once the environment goes away.
+  MainNotifier *n = &notifier;
+  env.AddCleanupHook([n]() { n->detach(); });
 
   report_if_error(worker_thread.run());
   freeze();
@@ -91,7 +78,7 @@ Result<> Hub::unwatch(ChannelID channel_id, unique_ptr<AsyncCallback> &&ack_call
   if (!check_async(ack_callback)) return ok_result();
 
   string root;
-  shared_ptr<AllCallback> all = AllCallback::create(move(ack_callback));
+  shared_ptr<AllCallback> all = AllCallback::create(env, move(ack_callback));
 
   Result<> r = ok_result();
   r &= send_command(
@@ -103,9 +90,11 @@ Result<> Hub::unwatch(ChannelID channel_id, unique_ptr<AsyncCallback> &&ack_call
   auto maybe_event_callback = channel_callbacks.find(channel_id);
   if (maybe_event_callback == channel_callbacks.end()) {
     LOGGER << "Channel " << channel_id << " already has no event callback." << endl;
+    update_keep_alive();
     return r;
   }
   channel_callbacks.erase(maybe_event_callback);
+  update_keep_alive();
   return r;
 }
 
@@ -125,8 +114,8 @@ Result<> Hub::status(std::unique_ptr<AsyncCallback> &&status_callback)
   status_reqs.emplace(request_id, move(req));
 
   Result<> r = ok_result();
-  r &= send_command(worker_thread, CommandPayloadBuilder::status(request_id), noop_callback());
-  r &= send_command(polling_thread, CommandPayloadBuilder::status(request_id), noop_callback());
+  r &= send_command(worker_thread, CommandPayloadBuilder::status(request_id), noop_callback(env), false);
+  r &= send_command(polling_thread, CommandPayloadBuilder::status(request_id), noop_callback(env), false);
   return r;
 }
 
@@ -134,19 +123,47 @@ void Hub::handle_events()
 {
   handle_events_from(worker_thread);
   handle_events_from(polling_thread);
+
+  update_keep_alive();
+
+  if (deferred_error) {
+    // A JavaScript callback threw. Let the exception surface now that our own bookkeeping is consistent.
+    std::unique_ptr<Napi::Error> err = move(deferred_error);
+    throw *err;
+  }
 }
 
-Result<> Hub::send_command(Thread &thread, CommandPayloadBuilder &&builder, std::unique_ptr<AsyncCallback> callback)
+// Only hold the event loop open while there is something that a worker thread may still report back to JavaScript.
+void Hub::update_keep_alive()
+{
+  bool outstanding = pending_callbacks.size() > unacked_commands.size() || !channel_callbacks.empty() || !status_reqs.empty();
+  notifier.set_keep_alive(outstanding);
+}
+
+template <class F>
+void Hub::guarded(F &&fn)
+{
+  try {
+    fn();
+  } catch (const Napi::Error &e) {
+    if (!deferred_error) deferred_error.reset(new Napi::Error(e));
+  }
+}
+
+Result<> Hub::send_command(
+  Thread &thread, CommandPayloadBuilder &&builder, std::unique_ptr<AsyncCallback> callback, bool expect_ack)
 {
   CommandID command_id = next_command_id;
   builder.set_id(command_id);
   Message command(builder.build());
   pending_callbacks.emplace(command_id, move(callback));
+  if (!expect_ack) unacked_commands.insert(command_id);
   next_command_id++;
 
   LOGGER << "Sending command " << command << " to " << thread << "." << endl;
   Result<bool> sr = thread.send(move(command));
   if (sr.is_error()) return sr.propagate();
+  update_keep_alive();
   if (sr.get_value()) handle_events();
   return ok_result();
 }
@@ -155,16 +172,14 @@ bool Hub::check_async(const std::unique_ptr<AsyncCallback> &callback)
 {
   if (is_healthy()) return true;
 
-  Nan::HandleScope scope;
-  Local<Value> err = Nan::Error(get_message().c_str());
-  Local<Value> argv[] = {err};
-  callback->SyncCall(1, argv);
+  Napi::HandleScope scope(env);
+  callback->SyncCall({Napi::Error::New(env, get_message()).Value()});
   return false;
 }
 
 void Hub::handle_events_from(Thread &thread)
 {
-  Nan::HandleScope scope;
+  Napi::HandleScope scope(env);
   bool repeat = true;
 
   unique_ptr<vector<Message>> accepted = thread.receive_all();
@@ -173,8 +188,8 @@ void Hub::handle_events_from(Thread &thread)
     return;
   }
 
-  map<ChannelID, vector<Local<Object>>> to_deliver;
-  multimap<ChannelID, Local<Value>> errors;
+  map<ChannelID, vector<Napi::Object>> to_deliver;
+  multimap<ChannelID, Napi::Value> errors;
   set<ChannelID> to_unwatch;
 
   for (Message &message : *accepted) {
@@ -190,15 +205,15 @@ void Hub::handle_events_from(Thread &thread)
 
       unique_ptr<AsyncCallback> callback = move(maybe_callback->second);
       pending_callbacks.erase(maybe_callback);
+      unacked_commands.erase(ack->get_key());
 
       ChannelID channel_id = ack->get_channel_id();
       if (ack->was_successful()) {
-        Local<Value> argv[] = {Nan::Null(), Nan::New<Number>(channel_id)};
-        callback->Call(2, argv);
+        std::vector<napi_value> argv = {env.Null(), Napi::Number::New(env, channel_id)};
+        guarded([&]() { callback->Call(argv); });
       } else {
-        Local<Value> err = Nan::Error(ack->get_message().c_str());
-        Local<Value> argv[] = {err, Nan::Null()};
-        callback->Call(2, argv);
+        std::vector<napi_value> argv = {Napi::Error::New(env, ack->get_message()).Value(), env.Null()};
+        guarded([&]() { callback->Call(argv); });
       }
 
       continue;
@@ -210,15 +225,11 @@ void Hub::handle_events_from(Thread &thread)
 
       ChannelID channel_id = fs->get_channel_id();
 
-      v8::Local<v8::Context> context = Nan::GetCurrentContext();
-      Local<Object> js_event = Nan::New<Object>();
-      js_event->Set(context,
-        Nan::New<String>("action").ToLocalChecked(), Nan::New<Number>(static_cast<int>(fs->get_filesystem_action())));
-      js_event->Set(context,
-        Nan::New<String>("kind").ToLocalChecked(), Nan::New<Number>(static_cast<int>(fs->get_entry_kind())));
-      js_event->Set(context,
-        Nan::New<String>("oldPath").ToLocalChecked(), Nan::New<String>(fs->get_old_path()).ToLocalChecked());
-      js_event->Set(context, Nan::New<String>("path").ToLocalChecked(), Nan::New<String>(fs->get_path()).ToLocalChecked());
+      Napi::Object js_event = Napi::Object::New(env);
+      js_event.Set("action", Napi::Number::New(env, static_cast<int>(fs->get_filesystem_action())));
+      js_event.Set("kind", Napi::Number::New(env, static_cast<int>(fs->get_entry_kind())));
+      js_event.Set("oldPath", Napi::String::New(env, fs->get_old_path()));
+      js_event.Set("path", Napi::String::New(env, fs->get_path()));
 
       to_deliver[channel_id].push_back(js_event);
       continue;
@@ -250,7 +261,7 @@ void Hub::handle_events_from(Thread &thread)
 
       const ChannelID &channel_id = error->get_channel_id();
 
-      Local<Value> js_err = Nan::Error(error->get_message().c_str());
+      Napi::Value js_err = Napi::Error::New(env, error->get_message()).Value();
       errors.emplace(channel_id, js_err);
 
       if (error->was_fatal()) {
@@ -296,7 +307,7 @@ void Hub::handle_events_from(Thread &thread)
 
   for (auto &pair : to_deliver) {
     const ChannelID &channel_id = pair.first;
-    vector<Local<Object>> &js_events = pair.second;
+    vector<Napi::Object> &js_events = pair.second;
 
     auto maybe_callback = channel_callbacks.find(channel_id);
     if (maybe_callback == channel_callbacks.end()) {
@@ -308,22 +319,21 @@ void Hub::handle_events_from(Thread &thread)
     LOGGER << "Dispatching " << js_events.size() << " event(s) on channel " << channel_id << " to the node callback."
            << endl;
 
-    Local<Array> js_array = Nan::New<Array>(js_events.size());
+    Napi::Array js_array = Napi::Array::New(env, js_events.size());
 
-    v8::Local<v8::Context> context = Nan::GetCurrentContext();
-    int index = 0;
+    uint32_t index = 0;
     for (auto &js_event : js_events) {
-      js_array->Set(context, index, js_event);
+      js_array.Set(index, js_event);
       index++;
     }
 
-    Local<Value> argv[] = {Nan::Null(), js_array};
-    callback->Call(2, argv);
+    std::vector<napi_value> argv = {env.Null(), js_array};
+    guarded([&]() { callback->Call(argv); });
   }
 
   for (auto &pair : errors) {
     const ChannelID &channel_id = pair.first;
-    Local<Value> &err = pair.second;
+    Napi::Value &err = pair.second;
 
     auto maybe_callback = channel_callbacks.find(channel_id);
     if (maybe_callback == channel_callbacks.end()) {
@@ -334,12 +344,12 @@ void Hub::handle_events_from(Thread &thread)
 
     LOGGER << "Report an error on channel " << channel_id << " to the node callback." << endl;
 
-    Local<Value> argv[] = {err};
-    callback->Call(1, argv);
+    std::vector<napi_value> argv = {err};
+    guarded([&]() { callback->Call(argv); });
   }
 
   for (const ChannelID &channel_id : to_unwatch) {
-    Result<> er = unwatch(channel_id, noop_callback());
+    Result<> er = unwatch(channel_id, noop_callback(env));
     if (er.is_error()) LOGGER << "Unable to unwatch fatally errored channel " << channel_id << "." << endl;
   }
 
@@ -350,85 +360,41 @@ void Hub::handle_completed_status(StatusReq &req)
 {
   Status &status = req.status;
 
-  Local<Object> status_object = Nan::New<Object>();
+  Napi::Object status_object = Napi::Object::New(env);
 
   // Main thread
-  Nan::Set(status_object,
-    Nan::New<String>("pendingCallbackCount").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.pending_callback_count)));
-  Nan::Set(status_object,
-    Nan::New<String>("channelCallbackCount").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.channel_callback_count)));
+  status_object.Set("pendingCallbackCount", Napi::Number::New(env, static_cast<uint32_t>(status.pending_callback_count)));
+  status_object.Set("channelCallbackCount", Napi::Number::New(env, static_cast<uint32_t>(status.channel_callback_count)));
 
   // Worker thread
-  Nan::Set(status_object,
-    Nan::New<String>("workerThreadState").ToLocalChecked(),
-    Nan::New<String>(status.worker_thread_state).ToLocalChecked());
-  Nan::Set(status_object,
-    Nan::New<String>("workerThreadOk").ToLocalChecked(),
-    Nan::New<String>(status.worker_thread_ok).ToLocalChecked());
-  Nan::Set(status_object,
-    Nan::New<String>("workerInSize").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.worker_in_size)));
-  Nan::Set(status_object,
-    Nan::New<String>("workerInOk").ToLocalChecked(),
-    Nan::New<String>(status.worker_in_ok).ToLocalChecked());
-  Nan::Set(status_object,
-    Nan::New<String>("workerOutSize").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.worker_out_size)));
-  Nan::Set(status_object,
-    Nan::New<String>("workerOutOk").ToLocalChecked(),
-    Nan::New<String>(status.worker_out_ok).ToLocalChecked());
+  status_object.Set("workerThreadState", Napi::String::New(env, status.worker_thread_state));
+  status_object.Set("workerThreadOk", Napi::String::New(env, status.worker_thread_ok));
+  status_object.Set("workerInSize", Napi::Number::New(env, static_cast<uint32_t>(status.worker_in_size)));
+  status_object.Set("workerInOk", Napi::String::New(env, status.worker_in_ok));
+  status_object.Set("workerOutSize", Napi::Number::New(env, static_cast<uint32_t>(status.worker_out_size)));
+  status_object.Set("workerOutOk", Napi::String::New(env, status.worker_out_ok));
 
-  Nan::Set(status_object,
-    Nan::New<String>("workerSubscriptionCount").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.worker_subscription_count)));
+  status_object.Set("workerSubscriptionCount", Napi::Number::New(env, static_cast<uint32_t>(status.worker_subscription_count)));
 #ifdef PLATFORM_MACOS
-  Nan::Set(status_object,
-    Nan::New<String>("workerRenameBufferSize").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.worker_rename_buffer_size)));
-  Nan::Set(status_object,
-    Nan::New<String>("workerRecentFileCacheSize").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.worker_recent_file_cache_size)));
+  status_object.Set("workerRenameBufferSize", Napi::Number::New(env, static_cast<uint32_t>(status.worker_rename_buffer_size)));
+  status_object.Set("workerRecentFileCacheSize", Napi::Number::New(env, static_cast<uint32_t>(status.worker_recent_file_cache_size)));
 #endif
 #ifdef PLATFORM_LINUX
-  Nan::Set(status_object,
-    Nan::New<String>("workerWatchDescriptorCount").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.worker_watch_descriptor_count)));
-  Nan::Set(status_object,
-    Nan::New<String>("workerChannelCount").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.worker_channel_count)));
-  Nan::Set(status_object,
-    Nan::New<String>("workerCookieJarSize").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.worker_cookie_jar_size)));
+  status_object.Set("workerWatchDescriptorCount", Napi::Number::New(env, static_cast<uint32_t>(status.worker_watch_descriptor_count)));
+  status_object.Set("workerChannelCount", Napi::Number::New(env, static_cast<uint32_t>(status.worker_channel_count)));
+  status_object.Set("workerCookieJarSize", Napi::Number::New(env, static_cast<uint32_t>(status.worker_cookie_jar_size)));
 #endif
 
   // Polling thread
-  Nan::Set(status_object,
-    Nan::New<String>("pollingThreadState").ToLocalChecked(),
-    Nan::New<String>(status.polling_thread_state).ToLocalChecked());
-  Nan::Set(status_object,
-    Nan::New<String>("pollingThreadOk").ToLocalChecked(),
-    Nan::New<String>(status.polling_thread_ok).ToLocalChecked());
-  Nan::Set(status_object,
-    Nan::New<String>("pollingInSize").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.polling_in_size)));
-  Nan::Set(status_object,
-    Nan::New<String>("pollingInOk").ToLocalChecked(),
-    Nan::New<String>(status.polling_in_ok).ToLocalChecked());
-  Nan::Set(status_object,
-    Nan::New<String>("pollingOutSize").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.polling_out_size)));
-  Nan::Set(status_object,
-    Nan::New<String>("pollingOutOk").ToLocalChecked(),
-    Nan::New<String>(status.polling_out_ok).ToLocalChecked());
-  Nan::Set(status_object,
-    Nan::New<String>("pollingRootCount").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.polling_root_count)));
-  Nan::Set(status_object,
-    Nan::New<String>("pollingEntryCount").ToLocalChecked(),
-    Nan::New<Uint32>(static_cast<uint32_t>(status.polling_entry_count)));
+  status_object.Set("pollingThreadState", Napi::String::New(env, status.polling_thread_state));
+  status_object.Set("pollingThreadOk", Napi::String::New(env, status.polling_thread_ok));
+  status_object.Set("pollingInSize", Napi::Number::New(env, static_cast<uint32_t>(status.polling_in_size)));
+  status_object.Set("pollingInOk", Napi::String::New(env, status.polling_in_ok));
+  status_object.Set("pollingOutSize", Napi::Number::New(env, static_cast<uint32_t>(status.polling_out_size)));
+  status_object.Set("pollingOutOk", Napi::String::New(env, status.polling_out_ok));
+  status_object.Set("pollingRootCount", Napi::Number::New(env, static_cast<uint32_t>(status.polling_root_count)));
+  status_object.Set("pollingEntryCount", Napi::Number::New(env, static_cast<uint32_t>(status.polling_entry_count)));
 
-  Local<Value> argv[] = {Nan::Null(), status_object};
-  req.callback->Call(2, argv);
+  std::vector<napi_value> argv = {env.Null(), status_object};
+  guarded([&]() { req.callback->Call(argv); });
 }

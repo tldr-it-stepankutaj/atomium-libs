@@ -4,13 +4,16 @@
   "description": "Native C++ implementation of a fuzzy string matcher.",
   "main": "lib/main.js",
   "scripts": {
-    "install": "node-gyp rebuild",
-    "test": "jasmine-node --captureExceptions spec"
+    "build": "prebuildify --napi --strip",
+    "build:dev": "node-gyp rebuild",
+    "test": "node --test test/",
+    "typecheck": "tsc --noEmit -p ."
   },
   "files": [
     "binding.gyp",
     "lib",
-    "src"
+    "src",
+    "prebuilds"
   ],
   "keywords": [
     "fuzzy",
@@ -22,11 +25,17 @@
   "repository": "https://github.com/atom/fuzzy-native",
   "license": "MIT",
   "dependencies": {
-    "nan": "^2.22.0"
+    "node-addon-api": "^8.5.0",
+    "node-gyp-build": "^4.8.4"
   },
   "devDependencies": {
-    "jasmine-node": "^1.14.5",
-    "rimraf": "^2.5.2"
+    "node-gyp": "^13.0.0",
+    "prebuildify": "^6.0.1",
+    "typescript": "^6.0.3"
   },
-  "gypfile": true
+  "gypfile": false,
+  "types": "lib/main.d.ts",
+  "engines": {
+    "node": ">=18"
+  }
 }

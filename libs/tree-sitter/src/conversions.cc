@@ -1,151 +1,101 @@
-#include "./node.h"
-#include <nan.h>
-#include <tree_sitter/api.h>
-#include <v8.h>
 #include "./conversions.h"
 #include <cmath>
+#include "./addon.h"
 
 namespace node_tree_sitter {
 
-using namespace v8;
+static const unsigned BYTES_PER_CHARACTER = 2;
 
-Nan::Persistent<String> row_key;
-Nan::Persistent<String> column_key;
-Nan::Persistent<String> start_index_key;
-Nan::Persistent<String> start_position_key;
-Nan::Persistent<String> end_index_key;
-Nan::Persistent<String> end_position_key;
-
-static unsigned BYTES_PER_CHARACTER = 2;
-static uint32_t *point_transfer_buffer;
-static Nan::Persistent<ArrayBuffer> point_transfer_holder;
-
-void InitConversions(Local<Object> exports) {
-  row_key.Reset(Nan::New("row").ToLocalChecked());
-  column_key.Reset(Nan::New("column").ToLocalChecked());
-  start_index_key.Reset(Nan::New("startIndex").ToLocalChecked());
-  start_position_key.Reset(Nan::New("startPosition").ToLocalChecked());
-  end_index_key.Reset(Nan::New("endIndex").ToLocalChecked());
-  end_position_key.Reset(Nan::New("endPosition").ToLocalChecked());
-
-  // V8 sandbox (Electron): ArrayBuffers cannot wrap external memory, so let
-  // V8 allocate the buffer and keep a pointer to its contents. The persistent
-  // handle keeps it alive for the life of the process.
-  auto js_point_transfer_buffer = ArrayBuffer::New(Isolate::GetCurrent(), 2 * sizeof(uint32_t));
-  point_transfer_holder.Reset(js_point_transfer_buffer);
-  point_transfer_buffer = static_cast<uint32_t *>(js_point_transfer_buffer->Data());
-  Nan::Set(exports, Nan::New("pointTransferArray").ToLocalChecked(), Uint32Array::New(js_point_transfer_buffer, 0, 2));
+void InitConversions(Napi::Env env, Napi::Object exports) {
+  AddonData *data = GetAddonData(env);
+  auto buffer = Napi::ArrayBuffer::New(env, 2 * sizeof(uint32_t));
+  data->point_transfer_holder = Napi::Persistent(buffer);
+  data->point_transfer_buffer = static_cast<uint32_t *>(buffer.Data());
+  exports.Set("pointTransferArray", Napi::Uint32Array::New(env, 2, buffer, 0));
 }
 
-void TransferPoint(const TSPoint &point) {
-  point_transfer_buffer[0] = point.row;
-  point_transfer_buffer[1] = point.column / 2;
+void TransferPoint(Napi::Env env, const TSPoint &point) {
+  uint32_t *buffer = GetAddonData(env)->point_transfer_buffer;
+  buffer[0] = point.row;
+  buffer[1] = point.column / 2;
 }
 
-Local<Object> RangeToJS(const TSRange &range) {
-  Local<Object> result = Nan::New<Object>();
-  Nan::Set(result, Nan::New(start_position_key), PointToJS(range.start_point));
-  Nan::Set(result, Nan::New(start_index_key), ByteCountToJS(range.start_byte));
-  Nan::Set(result, Nan::New(end_position_key), PointToJS(range.end_point));
-  Nan::Set(result, Nan::New(end_index_key), ByteCountToJS(range.end_byte));
+Napi::Object RangeToJS(Napi::Env env, const TSRange &range) {
+  Napi::Object result = Napi::Object::New(env);
+  result.Set("startPosition", PointToJS(env, range.start_point));
+  result.Set("startIndex", ByteCountToJS(env, range.start_byte));
+  result.Set("endPosition", PointToJS(env, range.end_point));
+  result.Set("endIndex", ByteCountToJS(env, range.end_byte));
   return result;
 }
 
-Nan::Maybe<TSRange> RangeFromJS(const Local<Value> &arg) {
-  if (!arg->IsObject()) {
-    Nan::ThrowTypeError("Range must be a {startPosition, endPosition, startIndex, endIndex} object");
-    return Nan::Nothing<TSRange>();
-  }
+TSRange RangeFromJS(Napi::Value arg) {
+  Napi::Env env = arg.Env();
+  const char *message = "Range must be a {startPosition, endPosition, startIndex, endIndex} object";
+  if (!arg.IsObject()) throw Napi::TypeError::New(env, message);
 
+  Napi::Object js_range = arg.As<Napi::Object>();
   TSRange result;
-
-  Local<Object> js_range = Local<Object>::Cast(arg);
-
-  #define INIT(field, key, Convert) { \
-    auto value = Nan::Get(js_range, Nan::New(key)); \
-    if (value.IsEmpty()) { \
-      Nan::ThrowTypeError("Range must be a {startPosition, endPosition, startIndex, endIndex} object"); \
-      return Nan::Nothing<TSRange>(); \
-    } \
-    auto field = Convert(value.ToLocalChecked()); \
-    if (field.IsJust()) { \
-      result.field = field.FromJust(); \
-    } else { \
-      return Nan::Nothing<TSRange>(); \
-    } \
-  }
-
-  INIT(start_point, start_position_key, PointFromJS);
-  INIT(end_point, end_position_key, PointFromJS);
-  INIT(start_byte, start_index_key, ByteCountFromJS);
-  INIT(end_byte, end_index_key, ByteCountFromJS);
-
-  #undef INIT
-
-  return Nan::Just(result);
-}
-
-Local<Object> PointToJS(const TSPoint &point) {
-  Local<Object> result = Nan::New<Object>();
-  Nan::Set(result, Nan::New(row_key), Nan::New<Number>(point.row));
-  Nan::Set(result, Nan::New(column_key), ByteCountToJS(point.column));
+  result.start_point = PointFromJS(js_range.Get("startPosition"));
+  result.end_point = PointFromJS(js_range.Get("endPosition"));
+  result.start_byte = ByteCountFromJS(js_range.Get("startIndex"));
+  result.end_byte = ByteCountFromJS(js_range.Get("endIndex"));
   return result;
 }
 
-Nan::Maybe<TSPoint> PointFromJS(const Local<Value> &arg) {
-  Local<Object> js_point;
-  if (!arg->IsObject() || !Nan::To<Object>(arg).ToLocal(&js_point)) {
-    Nan::ThrowTypeError("Point must be a {row, column} object");
-    return Nan::Nothing<TSPoint>();
-  }
+Napi::Object PointToJS(Napi::Env env, const TSPoint &point) {
+  Napi::Object result = Napi::Object::New(env);
+  result.Set("row", Napi::Number::New(env, point.row));
+  result.Set("column", ByteCountToJS(env, point.column));
+  return result;
+}
 
-  Local<Value> js_row;
-  if (!Nan::Get(js_point, Nan::New(row_key)).ToLocal(&js_row)) {
-    Nan::ThrowTypeError("Point must be a {row, column} object");
-    return Nan::Nothing<TSPoint>();
+// V8's ToNumber, but a failing coercion (Symbol, BigInt) yields NaN-like 0
+// like `Nan::To<double>(...).FromMaybe(0)` did.
+static double ToDoubleOrZero(Napi::Value value) {
+  try {
+    return value.ToNumber().DoubleValue();
+  } catch (const Napi::Error &) {
+    return 0;
   }
+}
 
-  Local<Value> js_column;
-  if (!Nan::Get(js_point, Nan::New(column_key)).ToLocal(&js_column)) {
-    Nan::ThrowTypeError("Point must be a {row, column} object");
-    return Nan::Nothing<TSPoint>();
-  }
+TSPoint PointFromJS(Napi::Value arg) {
+  Napi::Env env = arg.Env();
+  if (!arg.IsObject()) throw Napi::TypeError::New(env, "Point must be a {row, column} object");
+  Napi::Object js_point = arg.As<Napi::Object>();
+
+  Napi::Value js_row = js_point.Get("row");
+  Napi::Value js_column = js_point.Get("column");
 
   uint32_t row;
-  if (!std::isfinite(Nan::To<double>(js_row).FromMaybe(0))) {
+  if (!std::isfinite(ToDoubleOrZero(js_row))) {
     row = UINT32_MAX;
-  } else if (js_row->IsNumber()) {
-    row = Nan::To<uint32_t>(js_row).FromJust();
+  } else if (js_row.IsNumber()) {
+    row = ToUint32(js_row);
   } else {
-    Nan::ThrowTypeError("Point.row must be a number");
-    return Nan::Nothing<TSPoint>();
+    throw Napi::TypeError::New(env, "Point.row must be a number");
   }
 
   uint32_t column;
-  if (!std::isfinite(Nan::To<double>(js_column).FromMaybe(0))) {
+  if (!std::isfinite(ToDoubleOrZero(js_column))) {
     column = UINT32_MAX;
-  } else if (js_column->IsNumber()) {
-    column = Nan::To<uint32_t>(js_column).FromMaybe(0) * BYTES_PER_CHARACTER;
+  } else if (js_column.IsNumber()) {
+    column = ToUint32(js_column) * BYTES_PER_CHARACTER;
   } else {
-    Nan::ThrowTypeError("Point.column must be a number");
-    return Nan::Nothing<TSPoint>();
+    throw Napi::TypeError::New(env, "Point.column must be a number");
   }
 
-  return Nan::Just<TSPoint>({row, column});
+  return {row, column};
 }
 
-Local<Number> ByteCountToJS(uint32_t byte_count) {
-  return Nan::New<Number>(byte_count / BYTES_PER_CHARACTER);
+Napi::Number ByteCountToJS(Napi::Env env, uint32_t byte_count) {
+  return Napi::Number::New(env, byte_count / BYTES_PER_CHARACTER);
 }
 
-Nan::Maybe<uint32_t> ByteCountFromJS(const v8::Local<v8::Value> &arg) {
-  auto result = Nan::To<uint32_t>(arg);
-  if (!arg->IsNumber()) {
-    Nan::ThrowTypeError("Character index must be a number");
-    return Nan::Nothing<uint32_t>();
-  }
-
-  return Nan::Just<uint32_t>(result.FromJust() * BYTES_PER_CHARACTER);
+uint32_t ByteCountFromJS(Napi::Value arg) {
+  if (!arg.IsNumber()) throw Napi::TypeError::New(arg.Env(), "Character index must be a number");
+  return ToUint32(arg) * BYTES_PER_CHARACTER;
 }
 
 }  // namespace node_tree_sitter

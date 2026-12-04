@@ -1,0 +1,1 @@
+{"compilerOptions":{"strict":true,"noEmit":true,"module":"nodenext","target":"es2022","allowJs":true,"checkJs":false},"include":["lib/index.d.ts"]}

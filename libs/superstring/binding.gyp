@@ -19,8 +19,28 @@
             ],
             "include_dirs": [
               "src/core",
-              "<!(node -e \"require('nan')\")"
+              "<!(node -p \"require('node-addon-api').include_dir\")"
             ],
+            # N-API: no V8 headers, so no per-Electron rebuilds.
+            "defines": [
+                "NAPI_VERSION=8",
+                "NAPI_CPP_EXCEPTIONS"
+            ],
+            "cflags!": ["-fno-exceptions"],
+            "cflags_cc!": ["-fno-exceptions"],
+            "cflags_cc": ["-std=c++17", "-fexceptions"],
+            "xcode_settings": {
+                "GCC_ENABLE_CPP_EXCEPTIONS": "YES",
+                "CLANG_CXX_LANGUAGE_STANDARD": "c++17",
+                "CLANG_CXX_LIBRARY": "libc++",
+                "MACOSX_DEPLOYMENT_TARGET": "11.0",
+            },
+            "msvs_settings": {
+                "VCCLCompilerTool": {
+                    "ExceptionHandling": 1,
+                    "AdditionalOptions": ["/std:c++17"],
+                },
+            },
         },
         {
             "target_name": "superstring_core",
@@ -44,6 +64,21 @@
             "include_dirs": [
                 "vendor/libcxx"
             ],
+            "cflags!": ["-fno-exceptions"],
+            "cflags_cc!": ["-fno-exceptions"],
+            "cflags_cc": ["-std=c++17", "-fexceptions"],
+            "xcode_settings": {
+                "GCC_ENABLE_CPP_EXCEPTIONS": "YES",
+                "CLANG_CXX_LANGUAGE_STANDARD": "c++17",
+                "CLANG_CXX_LIBRARY": "libc++",
+                "MACOSX_DEPLOYMENT_TARGET": "11.0",
+            },
+            "msvs_settings": {
+                "VCCLCompilerTool": {
+                    "ExceptionHandling": 1,
+                    "AdditionalOptions": ["/std:c++17"],
+                },
+            },
             "conditions": [
                 ['OS=="mac"', {
                     'link_settings': {
@@ -100,11 +135,11 @@
                 "conditions": [
                     ['OS=="mac"', {
                         'cflags': [
-                            '-mmacosx-version-min=10.8'
+                            '-mmacosx-version-min=11.0'
                         ],
                         "xcode_settings": {
                             "GCC_ENABLE_CPP_EXCEPTIONS": "YES",
-                            'MACOSX_DEPLOYMENT_TARGET': '10.8',
+                            'MACOSX_DEPLOYMENT_TARGET': '11.0',
                         }
                     }]
                 ]
@@ -113,18 +148,27 @@
     ],
 
     "target_defaults": {
-        "cflags_cc": ["-std=c++20"],
+        # C++17 is enough: the code no longer includes V8 headers (N-API only).
+        # Exceptions are required by node-addon-api (NAPI_CPP_EXCEPTIONS).
+        "cflags!": ["-fno-exceptions"],
+        "cflags_cc!": ["-fno-exceptions"],
+        "cflags_cc": ["-std=c++17", "-fexceptions"],
         "conditions": [
             ['OS=="mac"', {
                 "xcode_settings": {
                     'CLANG_CXX_LIBRARY': 'libc++',
-                    'CLANG_CXX_LANGUAGE_STANDARD':'c++20',
+                    'CLANG_CXX_LANGUAGE_STANDARD': 'c++17',
+                    'GCC_ENABLE_CPP_EXCEPTIONS': 'YES',
+                    # Same deployment target on every target (static libs too),
+                    # otherwise the linker warns about mismatched object files.
+                    'MACOSX_DEPLOYMENT_TARGET': '11.0',
                 }
             }],
             ['OS=="win"', {
                 "msvs_settings": {
                     "VCCLCompilerTool": {
-                        "AdditionalOptions": ["/std:c++20"]
+                        "ExceptionHandling": 1,
+                        "AdditionalOptions": ["/std:c++17"]
                     }
                 },
                 "link_settings": {

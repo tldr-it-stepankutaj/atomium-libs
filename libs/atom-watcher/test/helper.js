@@ -69,7 +69,7 @@ class Fixture {
       await configure({ mainLog: DISABLE, workerLog: DISABLE, pollingLog: DISABLE })
     }
 
-    if (currentTest.state === 'failed' || process.env.VERBOSE) {
+    if ((currentTest && currentTest.passed === false) || process.env.VERBOSE) {
       const [mainLog, workerLog, pollingLog] = await Promise.all(
         [this.mainLogFile, this.workerLogFile, this.pollingLogFile].map(fname => {
           return fs.readFile(fname, { encoding: 'utf8' }).catch(() => '')

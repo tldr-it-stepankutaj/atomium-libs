@@ -1,72 +1,65 @@
 #ifndef NSFW_H
 #define NSFW_H
 
+// N-API binding (node-addon-api). ABI-stable: one binary works for every Node / Electron version.
 #include "NativeInterface.h"
-#include <nan.h>
-#include <uv.h>
-#include <vector>
+#include <napi.h>
+
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
 
-using namespace Nan;
-
-class NSFW : public ObjectWrap {
+class NSFW : public Napi::ObjectWrap<NSFW> {
 public:
-  static NAN_MODULE_INIT(Init);
+  static Napi::Function Init(Napi::Env env);
 
-  static void cleanupEventCallback(void *arg);
-  static void fireErrorCallback(uv_async_t *handle);
-  static void fireEventCallback(uv_async_t *handle);
-  static void pollForEvents(void *arg);
-
-  Persistent<v8::Object> mPersistentHandle;
-  uint32_t mDebounceMS;
-  uv_async_t mErrorCallbackAsync;
-  uv_async_t mEventCallbackAsync;
-  Callback *mErrorCallback;
-  Callback *mEventCallback;
-  NativeInterface *mInterface;
-  uv_mutex_t mInterfaceLock;
-  bool mInterfaceLockValid;
-  std::string mPath;
-  uv_thread_t mPollThread;
-  std::atomic<bool> mRunning;
-private:
-  NSFW(uint32_t debounceMS, std::string path, Callback *eventCallback, Callback *errorCallback);
+  explicit NSFW(const Napi::CallbackInfo &info);
   ~NSFW();
 
-  struct ErrorBaton {
-    NSFW *nsfw;
+private:
+  struct EventPayload {
+    std::unique_ptr<std::vector<std::unique_ptr<Event>>> events;
+  };
+  struct ErrorPayload {
     std::string error;
   };
 
-  struct EventBaton {
-    NSFW *nsfw;
-    std::unique_ptr<std::vector<std::unique_ptr<Event>>> events;
-  };
+  class StartWorker;
+  class StopWorker;
 
-  static NAN_METHOD(JSNew);
+  Napi::Value Start(const Napi::CallbackInfo &info);
+  Napi::Value Stop(const Napi::CallbackInfo &info);
 
-  static NAN_METHOD(Start);
-  class StartWorker : public AsyncWorker {
-  public:
-    StartWorker(NSFW *nsfw, Callback *callback);
-    void Execute();
-    void HandleOKCallback();
-  private:
-    NSFW *mNSFW;
-  };
+  void pollForEvents();
+  // Waits up to `ms` milliseconds; returns early when stopped.
+  void waitFor(uint32_t ms);
+  void shutdownThread();
+  void releaseJsResources();
 
-  static NAN_METHOD(Stop);
-  class StopWorker : public AsyncWorker {
-  public:
-    StopWorker(NSFW *nsfw, Callback *callback);
-    void Execute();
-    void HandleOKCallback();
-  private:
-    NSFW *mNSFW;
-  };
+  uint32_t mDebounceMS;
+  std::string mPath;
+  Napi::FunctionReference mEventCallback;
+  Napi::FunctionReference mErrorCallback;
+  // Keeps the JS wrapper object alive while the watcher is running.
+  Napi::ObjectReference mSelfRef;
 
-  static Persistent<v8::Function> constructor;
+  // Thread-safe functions used by the poll thread to call back into JS.
+  Napi::ThreadSafeFunction mEventTsfn;
+  Napi::ThreadSafeFunction mErrorTsfn;
+  bool mHasTsfn;
+
+  std::mutex mStateMutex;
+  NativeInterface *mInterface;
+  bool mStarting;
+  bool mStopping;
+
+  std::thread mPollThread;
+  std::atomic<bool> mRunning;
+  std::mutex mWaitMutex;
+  std::condition_variable mWaitCv;
 };
 
 #endif

@@ -1,3 +1,4 @@
+require('../global')
 const fs = require('fs-extra')
 
 const { Fixture } = require('../helper')
@@ -16,8 +17,8 @@ const { EventMatcher } = require('../matcher');
       await matcher.watch([], { poll })
     })
 
-    afterEach(async function () {
-      await fixture.after(this.currentTest)
+    afterEach(async function (t) {
+      await fixture.after(t)
     })
 
     it('when a directory is deleted and a file is created in its place', async function () {

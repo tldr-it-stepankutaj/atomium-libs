@@ -1,4 +1,4 @@
-/* eslint-dev mocha */
+require('./global')
 const fs = require('fs-extra')
 
 const { configure } = require('../lib/binding')
@@ -14,8 +14,8 @@ describe('configuration', function () {
     badPath = fixture.fixturePath('bad', 'path.log')
   })
 
-  afterEach(async function () {
-    await fixture.after(this.currentTest)
+  afterEach(async function (t) {
+    await fixture.after(t)
   })
 
   it('validates its arguments', async function () {

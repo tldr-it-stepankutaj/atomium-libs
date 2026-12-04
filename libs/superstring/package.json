@@ -2,20 +2,21 @@
   "name": "superstring",
   "version": "1.0.0",
   "description": "A data structure to efficiently represent the results of applying patches.",
-  "main": "./index",
-  "browser": "./browser",
+  "main": "./lib/main.js",
+  "types": "./lib/main.d.ts",
   "scripts": {
-    "build:node": "node-gyp rebuild",
-    "build:browser": "script/build-browser-version.sh",
-    "build": "npm run build:node && npm run build:browser",
-    "test:native": "script/test-native.js",
-    "test:node": "mocha test/js/*.js",
-    "test:browser": "SUPERSTRING_USE_BROWSER_VERSION=1 mocha test/js/*.js",
-    "test": "npm run test:node && npm run test:browser",
-    "benchmark": "node benchmark/marker-index.benchmark.js",
-    "install": "node-gyp rebuild",
-    "standard": "standard --recursive src test"
+    "build": "prebuildify --napi --strip",
+    "build:dev": "node-gyp rebuild",
+    "test": "node --test test/",
+    "typecheck": "tsc --noEmit -p ."
   },
+  "files": [
+    "binding.gyp",
+    "lib",
+    "src",
+    "vendor",
+    "prebuilds"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/atom/superstring.git"
@@ -31,21 +32,17 @@
   },
   "homepage": "https://github.com/atom/superstring",
   "dependencies": {
-    "nan": "^2.22.0"
+    "node-addon-api": "^8.5.0",
+    "node-gyp-build": "^4.8.4"
   },
   "devDependencies": {
-    "chai": "^2.0.0",
-    "mocha": "^2.3.4",
-    "random-seed": "^0.2.0",
-    "standard": "^4.5.4",
-    "temp": "^0.8.3",
-    "unzip": "^0.1.11"
+    "@types/node": "^24.0.0",
+    "node-gyp": "^13.0.0",
+    "prebuildify": "^6.0.1",
+    "typescript": "^6.0.3"
   },
-  "standard": {
-    "global": [
-      "describe",
-      "it",
-      "expect"
-    ]
+  "gypfile": false,
+  "engines": {
+    "node": ">=18"
   }
 }

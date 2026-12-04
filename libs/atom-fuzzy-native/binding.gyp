@@ -2,46 +2,37 @@
   'targets': [
     {
       'target_name': 'fuzzy-native',
-      'include_dirs': [ '<!(node -e "require(\'nan\')")' ],
-      # Electron 45 / current V8 headers require C++20 (v8-internal.h uses `requires`).
-      'cflags_cc': [
-        '-std=c++20',
-      ],
-      'cflags': [
-        '-O3',
-      ],
-      'xcode_settings': {
-        'OTHER_CPLUSPLUSFLAGS': [
-          '-std=c++20',
-          '-O3',
-          '-stdlib=libc++',
-        ],
-        'CLANG_CXX_LANGUAGE_STANDARD': 'c++20',
-        # libc++ with C++20 needs a modern deployment target (Electron 45 requires macOS 12+).
-        'MACOSX_DEPLOYMENT_TARGET': '12.0',
-      },
       'sources': [
         'src/binding.cpp',
         'src/score_match.cpp',
         'src/MatcherBase.cpp',
       ],
+      'include_dirs': ['<!(node -p "require(\'node-addon-api\').include_dir")'],
+      # N-API: no V8 headers, so no C++20 requirement and no per-Electron rebuilds.
+      'defines': ['NAPI_VERSION=8', 'NAPI_CPP_EXCEPTIONS'],
+      'cflags!': ['-fno-exceptions'],
+      'cflags_cc!': ['-fno-exceptions'],
+      'cflags': ['-O3'],
+      'cflags_cc': ['-std=c++17', '-fexceptions'],
+      'xcode_settings': {
+        'GCC_ENABLE_CPP_EXCEPTIONS': 'YES',
+        'CLANG_CXX_LANGUAGE_STANDARD': 'c++17',
+        'CLANG_CXX_LIBRARY': 'libc++',
+        'MACOSX_DEPLOYMENT_TARGET': '11.0',
+        'OTHER_CFLAGS': ['-O3'],
+      },
+      'msvs_settings': {
+        'VCCLCompilerTool': {
+          'ExceptionHandling': 1,
+          'AdditionalOptions': ['/std:c++17'],
+        },
+      },
       'conditions': [
         ['OS == "win"', {
-          'defines': ['_HAS_EXCEPTIONS'],
-          'msvs_settings': {
-            'VCCLCompilerTool': {
-              'AdditionalOptions': ['/std:c++20'],
-            },
-          },
-          'msvs_disabled_warnings': [
-            4267,  # conversion from 'size_t' to 'int', possible loss of data
-            4530,  # exception unwinding
-          ],
+          'msvs_disabled_warnings': [4267],  # size_t -> int
         }],
         ['OS == "linux"', {
-          'ldflags': [
-            '-s',
-          ],
+          'ldflags': ['-s'],
         }],
       ],
     }

@@ -18,6 +18,8 @@
 #include "status.h"
 #include "thread_starter.h"
 
+class MainNotifier;
+
 // Abstract superclass used by the Hub to manage and communicate with separate threads of execution.
 //
 // For the most part, public methods are intended to be executed from the main thread. Protected and private methods
@@ -28,12 +30,12 @@ public:
   // Construct a stopped Thread.
   //
   // * `name` is used to mark status errors. It's accessible by `Thread::get_name()`.
-  // * `main_callback` is used to trigger an async handle on the libuv event loop to consume any waiting messages
-  //   on this thread's out queue via `Thread::receive_all()`.
+  // * `main_callback` is used to wake the JavaScript thread (through a thread-safe function) to consume any waiting
+  //   messages on this thread's out queue via `Thread::receive_all()`.
   // * If provided, `starter` allows subclasses to customize configuration that can be manipulated offline (while the
   //   thread is stopped). See `ThreadStarter` for details.
   Thread(std::string &&name,
-    uv_async_t *main_callback,
+    MainNotifier *main_callback,
     std::unique_ptr<ThreadStarter> starter = std::unique_ptr<ThreadStarter>(new ThreadStarter()));
 
   // Start the thread.
@@ -202,6 +204,9 @@ protected:
   std::string get_out_queue_error() { return out.get_message(); }
 
 private:
+  // Wake the JavaScript thread so that it consumes the output queue.
+  Result<> notify_main();
+
   // Diagnostic aid.
   std::string name;
 
@@ -224,9 +229,9 @@ private:
   Queue in;
   Queue out;
 
-  // Handle used to trigger the main thread to consume `Messages` waiting on the output queue with
+  // Used to trigger the main thread to consume `Messages` waiting on the output queue with
   // `Thread::receive_all()`.
-  uv_async_t *main_callback;
+  MainNotifier *main_callback;
 
   // Running thread handle.
   uv_thread_t uv_handle{};
@@ -309,12 +314,7 @@ Result<> Thread::emit_all(InputIt begin, InputIt end)
 {
   out.enqueue_all(begin, end);
 
-  int uv_err = uv_async_send(main_callback);
-  if (uv_err) {
-    return error_result(uv_strerror(uv_err));
-  }
-
-  return ok_result();
+  return notify_main();
 }
 
 #endif

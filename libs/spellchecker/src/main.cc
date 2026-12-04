@@ -1,44 +1,37 @@
 #include <vector>
+#include <string>
 #include <utility>
-#include "nan.h"
+#include <napi.h>
 #include "spellchecker.h"
 #include "worker.h"
 
-using Nan::ObjectWrap;
 using namespace spellchecker;
-using namespace v8;
 
 namespace {
 
-class Spellchecker : public Nan::ObjectWrap {
+// Mirrors Nan::Utf8String: any value is coerced with ToString().
+std::string ToUtf8(const Napi::Value& value) {
+  return value.ToString().Utf8Value();
+}
+
+class Spellchecker : public Napi::ObjectWrap<Spellchecker> {
   SpellcheckerImplementation* impl;
 
-  static NAN_METHOD(New) {
-    Nan::HandleScope scope;
-    Spellchecker* that = new Spellchecker();
-    that->Wrap(info.This());
-
-    info.GetReturnValue().Set(info.This());
-  }
-
-  static NAN_METHOD(SetSpellcheckerType) {
-    // Pull out the handle to the spellchecker instance.
-    Nan::HandleScope scope;
+  Napi::Value SetSpellcheckerType(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
 
     if (info.Length() < 1) {
-      return Nan::ThrowError("Bad argument: missing mode");
+      throw Napi::Error::New(env, "Bad argument: missing mode");
     }
-
-    Spellchecker* that = Nan::ObjectWrap::Unwrap<Spellchecker>(info.Holder());
 
     // If we already have an implementation, then we want to complain because
     // we can't handle reinitializing the dictionary paths.
-    if (that->impl) {
-      return Nan::ThrowError("Cannot call SetSpellcheckerType after the dictionary has been configured or used");
+    if (impl) {
+      throw Napi::Error::New(env, "Cannot call SetSpellcheckerType after the dictionary has been configured or used");
     }
 
     // Make sure we have a sane value for our enumeration.
-    int modeNumber = info[0]->Int32Value(Nan::GetCurrentContext()).ToChecked();
+    int modeNumber = info[0].ToNumber().Int32Value();
     int spellcheckerType = USE_SYSTEM_DEFAULTS;
 
     switch (modeNumber)
@@ -52,249 +45,187 @@ class Spellchecker : public Nan::ObjectWrap {
         spellcheckerType = ALWAYS_USE_HUNSPELL;
         break;
       default:
-        return Nan::ThrowError("Bad argument: SetSpellcheckerType must be given 0, 1, or 2 as a parameter");
+        throw Napi::Error::New(env, "Bad argument: SetSpellcheckerType must be given 0, 1, or 2 as a parameter");
     }
 
     // Create a new one with the appropriate checker type.
-    that->impl = SpellcheckerFactory::CreateSpellchecker(spellcheckerType);
+    impl = SpellcheckerFactory::CreateSpellchecker(spellcheckerType);
+    return env.Undefined();
   }
 
-  static NAN_METHOD(SetDictionary) {
-    Nan::HandleScope scope;
+  Napi::Value SetDictionary(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
 
     if (info.Length() < 2) {
-      return Nan::ThrowError("Bad arguments");
+      throw Napi::Error::New(env, "Bad arguments");
     }
 
-    Spellchecker* that = Nan::ObjectWrap::Unwrap<Spellchecker>(info.Holder());
-
-    std::string language = *Nan::Utf8String(info[0]);
-    std::string directory = ".";
-    if (info.Length() > 1) {
-      directory = *Nan::Utf8String(info[1]);
-    }
+    std::string language = ToUtf8(info[0]);
+    std::string directory = ToUtf8(info[1]);
 
     // Make sure we have the implementation loaded.
-    Spellchecker::EnsureLoadedImplementation(that);
+    EnsureLoadedImplementation();
 
-    bool result = that->impl->SetDictionary(language, directory);
-    info.GetReturnValue().Set(Nan::New(result));
+    bool result = impl->SetDictionary(language, directory);
+    return Napi::Boolean::New(env, result);
   }
 
-  static NAN_METHOD(IsMisspelled) {
-    Nan::HandleScope scope;
+  Napi::Value IsMisspelled(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
     if (info.Length() < 1) {
-      return Nan::ThrowError("Bad argument");
+      throw Napi::Error::New(env, "Bad argument");
     }
 
-    Spellchecker* that = Nan::ObjectWrap::Unwrap<Spellchecker>(info.Holder());
-    std::string word = *Nan::Utf8String(info[0]);
+    std::string word = ToUtf8(info[0]);
 
     // Make sure we have the implementation loaded.
-    Spellchecker::EnsureLoadedImplementation(that);
+    EnsureLoadedImplementation();
 
-    info.GetReturnValue().Set(Nan::New(that->impl->IsMisspelled(word)));
+    return Napi::Boolean::New(env, impl->IsMisspelled(word));
   }
 
-  static NAN_METHOD(CheckSpelling) {
-    Nan::HandleScope scope;
+  Napi::Value CheckSpelling(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() < 1 || !info[0].IsString()) {
+      throw Napi::Error::New(env, "Bad argument");
+    }
+
+    std::u16string string = info[0].As<Napi::String>().Utf16Value();
+
+    if (string.empty()) {
+      return Napi::Array::New(env);
+    }
+
+    // The extra trailing element stays 0, as before.
+    std::vector<uint16_t> text(string.size() + 1);
+    std::copy(string.begin(), string.end(), text.begin());
+
+    // Make sure we have the implementation loaded.
+    EnsureLoadedImplementation();
+
+    std::vector<MisspelledRange> misspelled_ranges = impl->CheckSpelling(text.data(), text.size());
+    return MisspelledRangesToArray(env, misspelled_ranges);
+  }
+
+  Napi::Value CheckSpellingAsync(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() < 2 || !info[0].IsString() || !info[1].IsFunction()) {
+      throw Napi::Error::New(env, "Bad argument");
+    }
+
+    std::u16string string = info[0].As<Napi::String>().Utf16Value();
+    std::vector<uint16_t> corpus(string.size() + 1);
+    std::copy(string.begin(), string.end(), corpus.begin());
+
+    // Make sure we have the implementation loaded.
+    EnsureLoadedImplementation();
+
+    CheckSpellingWorker* worker = new CheckSpellingWorker(
+      std::move(corpus), impl, info.This().As<Napi::Object>(), info[1].As<Napi::Function>());
+    worker->Queue();
+    return env.Undefined();
+  }
+
+  Napi::Value Add(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
     if (info.Length() < 1) {
-      return Nan::ThrowError("Bad argument");
+      throw Napi::Error::New(env, "Bad argument");
     }
-
-    Local<String> string = Local<String>::Cast(info[0]);
-    if (!string->IsString()) {
-      return Nan::ThrowError("Bad argument");
-    }
-
-    Local<Array> result = Nan::New<Array>();
-    info.GetReturnValue().Set(result);
-
-    if (string->Length() == 0) {
-      return;
-    }
-
-    std::vector<uint16_t> text(string->Length() + 1);
-    // atomium: String::Write() was removed from current V8; WriteV2 is the
-    // replacement (does not NUL-terminate; vector is zero-initialised so the
-    // extra trailing element stays 0 as before).
-    string->WriteV2(info.GetIsolate(), 0, string->Length(),
-        reinterpret_cast<uint16_t *>(text.data()));
-
-    Spellchecker* that = Nan::ObjectWrap::Unwrap<Spellchecker>(info.Holder());
 
     // Make sure we have the implementation loaded.
-    Spellchecker::EnsureLoadedImplementation(that);
+    EnsureLoadedImplementation();
 
-    std::vector<MisspelledRange> misspelled_ranges = that->impl->CheckSpelling(text.data(), text.size());
-
-    std::vector<MisspelledRange>::const_iterator iter = misspelled_ranges.begin();
-    v8::Local<v8::Context> context = Nan::GetCurrentContext();
-    for (; iter != misspelled_ranges.end(); ++iter) {
-      size_t index = iter - misspelled_ranges.begin();
-      uint32_t start = iter->start, end = iter->end;
-
-      Local<Object> misspelled_range = Nan::New<Object>();
-      misspelled_range->Set(context, Nan::New("start").ToLocalChecked(), Nan::New<Integer>(start));
-      misspelled_range->Set(context, Nan::New("end").ToLocalChecked(), Nan::New<Integer>(end));
-      result->Set(context, index, misspelled_range);
-    }
+    std::string word = ToUtf8(info[0]);
+    impl->Add(word);
+    return env.Undefined();
   }
 
-  static NAN_METHOD(CheckSpellingAsync) {
-    Nan::HandleScope scope;
-    if (info.Length() < 2) {
-      return Nan::ThrowError("Bad argument");
-    }
-
-    Local<String> string = Local<String>::Cast(info[0]);
-    if (!string->IsString()) {
-      return Nan::ThrowError("Bad argument");
-    }
-
-    Nan::Callback *callback = new Nan::Callback(info[1].As<Function>());
-
-    std::vector<uint16_t> corpus(string->Length() + 1);
-    // atomium: see CheckSpelling (String::Write -> WriteV2).
-    string->WriteV2(info.GetIsolate(), 0, string->Length(),
-        reinterpret_cast<uint16_t *>(corpus.data()));
-
-    Spellchecker* that = Nan::ObjectWrap::Unwrap<Spellchecker>(info.Holder());
-
-    // Make sure we have the implementation loaded.
-    Spellchecker::EnsureLoadedImplementation(that);
-
-    CheckSpellingWorker* worker = new CheckSpellingWorker(std::move(corpus), that->impl, callback);
-    Nan::AsyncQueueWorker(worker);
-  }
-
-  static NAN_METHOD(Add) {
-    Nan::HandleScope scope;
+  Napi::Value Remove(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
     if (info.Length() < 1) {
-      return Nan::ThrowError("Bad argument");
+      throw Napi::Error::New(env, "Bad argument");
     }
 
-    Spellchecker* that = Nan::ObjectWrap::Unwrap<Spellchecker>(info.Holder());
-
     // Make sure we have the implementation loaded.
-    Spellchecker::EnsureLoadedImplementation(that);
+    EnsureLoadedImplementation();
 
-    std::string word = *Nan::Utf8String(info[0]);
-    that->impl->Add(word);
-    return;
+    std::string word = ToUtf8(info[0]);
+    impl->Remove(word);
+    return env.Undefined();
   }
 
-  static NAN_METHOD(Remove) {
-    Nan::HandleScope scope;
-    if (info.Length() < 1) {
-      return Nan::ThrowError("Bad argument");
-    }
-
-    Spellchecker* that = Nan::ObjectWrap::Unwrap<Spellchecker>(info.Holder());
+  Napi::Value GetAvailableDictionaries(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
 
     // Make sure we have the implementation loaded.
-    Spellchecker::EnsureLoadedImplementation(that);
+    EnsureLoadedImplementation();
 
-    std::string word = *Nan::Utf8String(info[0]);
-    that->impl->Remove(word);
-    return;
-  }
-
-  static NAN_METHOD(GetAvailableDictionaries) {
-    Nan::HandleScope scope;
-
-    Spellchecker* that = Nan::ObjectWrap::Unwrap<Spellchecker>(info.Holder());
-
-    // Make sure we have the implementation loaded.
-    Spellchecker::EnsureLoadedImplementation(that);
-
+    // Pre-existing quirk kept as-is: the argument is ignored (the old code shadowed `path`).
     std::string path = ".";
-    if (info.Length() > 0) {
-      std::string path = *Nan::Utf8String(info[0]);
-    }
 
-    std::vector<std::string> dictionaries =
-      that->impl->GetAvailableDictionaries(path);
+    std::vector<std::string> dictionaries = impl->GetAvailableDictionaries(path);
 
-    v8::Local<v8::Context> context = Nan::GetCurrentContext();
-    Local<Array> result = Nan::New<Array>(dictionaries.size());
+    Napi::Array result = Napi::Array::New(env, dictionaries.size());
     for (size_t i = 0; i < dictionaries.size(); ++i) {
-      const std::string& dict = dictionaries[i];
-      result->Set(context, i, Nan::New(dict.data(), dict.size()).ToLocalChecked());
+      result.Set(static_cast<uint32_t>(i), Napi::String::New(env, dictionaries[i]));
     }
-
-    info.GetReturnValue().Set(result);
+    return result;
   }
 
-  static NAN_METHOD(GetCorrectionsForMisspelling) {
-    Nan::HandleScope scope;
+  Napi::Value GetCorrectionsForMisspelling(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
     if (info.Length() < 1) {
-      return Nan::ThrowError("Bad argument");
+      throw Napi::Error::New(env, "Bad argument");
     }
-
-    Spellchecker* that = Nan::ObjectWrap::Unwrap<Spellchecker>(info.Holder());
 
     // Make sure we have the implementation loaded.
-    Spellchecker::EnsureLoadedImplementation(that);
+    EnsureLoadedImplementation();
 
-    std::string word = *Nan::Utf8String(info[0]);
-    std::vector<std::string> corrections =
-      that->impl->GetCorrectionsForMisspelling(word);
+    std::string word = ToUtf8(info[0]);
+    std::vector<std::string> corrections = impl->GetCorrectionsForMisspelling(word);
 
-    Local<Array> result = Nan::New<Array>(corrections.size());
-    v8::Local<v8::Context> context = Nan::GetCurrentContext();
+    Napi::Array result = Napi::Array::New(env, corrections.size());
     for (size_t i = 0; i < corrections.size(); ++i) {
-      const std::string& word = corrections[i];
-
-      Nan::MaybeLocal<String> val = Nan::New<String>(word.data(), word.size());
-      result->Set(context, i, val.ToLocalChecked());
+      result.Set(static_cast<uint32_t>(i), Napi::String::New(env, corrections[i]));
     }
-
-    info.GetReturnValue().Set(result);
+    return result;
   }
 
-  Spellchecker() {
-    impl = NULL;
-  }
-
-  // actual destructor
-  virtual ~Spellchecker() {
-    delete impl;
-  }
-
-  static void EnsureLoadedImplementation(Spellchecker *that) {
-    if (!that->impl) {
-      that->impl = SpellcheckerFactory::CreateSpellchecker(USE_SYSTEM_DEFAULTS);
+  void EnsureLoadedImplementation() {
+    if (!impl) {
+      impl = SpellcheckerFactory::CreateSpellchecker(USE_SYSTEM_DEFAULTS);
     }
   }
 
  public:
-  static void Init(Local<Object> exports) {
-    Local<FunctionTemplate> tpl = Nan::New<FunctionTemplate>(Spellchecker::New);
+  explicit Spellchecker(const Napi::CallbackInfo& info) : Napi::ObjectWrap<Spellchecker>(info), impl(NULL) {}
 
-    tpl->SetClassName(Nan::New<String>("Spellchecker").ToLocalChecked());
-    tpl->InstanceTemplate()->SetInternalFieldCount(1);
+  ~Spellchecker() {
+    delete impl;
+  }
 
-    Nan::SetPrototypeMethod(tpl, "setSpellcheckerType", Spellchecker::SetSpellcheckerType);
-    Nan::SetPrototypeMethod(tpl, "setDictionary", Spellchecker::SetDictionary);
-    Nan::SetPrototypeMethod(tpl, "getAvailableDictionaries", Spellchecker::GetAvailableDictionaries);
-    Nan::SetPrototypeMethod(tpl, "getCorrectionsForMisspelling", Spellchecker::GetCorrectionsForMisspelling);
-    Nan::SetPrototypeMethod(tpl, "isMisspelled", Spellchecker::IsMisspelled);
-    Nan::SetPrototypeMethod(tpl, "checkSpelling", Spellchecker::CheckSpelling);
-    Nan::SetPrototypeMethod(tpl, "checkSpellingAsync", Spellchecker::CheckSpellingAsync);
-    Nan::SetPrototypeMethod(tpl, "add", Spellchecker::Add);
-    Nan::SetPrototypeMethod(tpl, "remove", Spellchecker::Remove);
-
-    // atomium: v8::Object::GetIsolate() was removed; use the current context.
-    Local<Context> context = Nan::GetCurrentContext();
-    Nan::Set(exports, Nan::New("Spellchecker").ToLocalChecked(), tpl->GetFunction(context).ToLocalChecked());
+  static Napi::Function Init(Napi::Env env) {
+    // napi_default_method = writable + configurable (like Nan::SetPrototypeMethod): lib/spellchecker.js
+    // replaces prototype.checkSpellingAsync with a Promise wrapper.
+    return DefineClass(env, "Spellchecker", {
+      InstanceMethod("setSpellcheckerType", &Spellchecker::SetSpellcheckerType, napi_default_method),
+      InstanceMethod("setDictionary", &Spellchecker::SetDictionary, napi_default_method),
+      InstanceMethod("getAvailableDictionaries", &Spellchecker::GetAvailableDictionaries, napi_default_method),
+      InstanceMethod("getCorrectionsForMisspelling", &Spellchecker::GetCorrectionsForMisspelling, napi_default_method),
+      InstanceMethod("isMisspelled", &Spellchecker::IsMisspelled, napi_default_method),
+      InstanceMethod("checkSpelling", &Spellchecker::CheckSpelling, napi_default_method),
+      InstanceMethod("checkSpellingAsync", &Spellchecker::CheckSpellingAsync, napi_default_method),
+      InstanceMethod("add", &Spellchecker::Add, napi_default_method),
+      InstanceMethod("remove", &Spellchecker::Remove, napi_default_method),
+    });
   }
 };
 
-void Init(Local<Object> exports, Local<Object> module) {
-  Spellchecker::Init(exports);
+Napi::Object Init(Napi::Env env, Napi::Object exports) {
+  exports.Set("Spellchecker", Spellchecker::Init(env));
+  return exports;
 }
 
 }  // namespace
 
-NODE_MODULE(spellchecker, Init)
+NODE_API_MODULE(spellchecker, Init)

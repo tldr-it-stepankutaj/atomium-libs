@@ -15,11 +15,24 @@
   "main": "index.js",
   "types": "tree-sitter.d.ts",
   "dependencies": {
-    "nan": "^2.22.0"
+    "node-addon-api": "^8.5.0",
+    "node-gyp-build": "^4.8.4"
+  },
+  "devDependencies": {
+    "nan": "^2.22.0",
+    "node-gyp": "^13.0.0",
+    "prebuildify": "^6.0.1",
+    "typescript": "^6.0.3"
   },
   "scripts": {
-    "install": "node-gyp rebuild",
-    "build": "node-gyp build"
+    "build": "prebuildify --napi --strip",
+    "build:dev": "node-gyp rebuild",
+    "test": "node --test test/",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "gypfile": false,
+  "engines": {
+    "node": ">=18"
   },
   "files": [
     "index.js",
@@ -28,7 +41,7 @@
     "src",
     "vendor/tree-sitter/lib",
     "vendor/tree-sitter/LICENSE",
-    "vendor/superstring",
+    "prebuilds",
     "LICENSE",
     "README.md"
   ]

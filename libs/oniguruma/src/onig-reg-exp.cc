@@ -1,7 +1,6 @@
 #include "onig-reg-exp.h"
 
-using ::v8::Exception;
-using ::v8::String;
+#include <stdexcept>
 
 OnigRegExp::OnigRegExp(const string& source)
     : source_(source),
@@ -30,7 +29,7 @@ OnigRegExp::OnigRegExp(const string& source)
   if (status != ONIG_NORMAL) {
     UChar errorString[ONIG_MAX_ERROR_MESSAGE_LEN];
     onig_error_code_to_str(errorString, status, &error);
-    Nan::ThrowError(Exception::Error(Nan::New<String>(reinterpret_cast<char*>(errorString)).ToLocalChecked()));
+    throw std::runtime_error(reinterpret_cast<char*>(errorString));
   }
 }
 
@@ -39,6 +38,7 @@ OnigRegExp::~OnigRegExp() {
 }
 
 shared_ptr<OnigResult> OnigRegExp::Search(OnigString* str, int position) {
+  std::lock_guard<std::mutex> lock(mutex_);
   if (hasGAnchor) {
     // Should not use caching, because the regular expression
     // targets the current search position (\G)
@@ -60,8 +60,7 @@ shared_ptr<OnigResult> OnigRegExp::Search(OnigString* str, int position) {
 shared_ptr<OnigResult> OnigRegExp::Search(const char* data,
                                           size_t position, size_t end) {
   if (!regex_) {
-    Nan::ThrowError(Exception::Error(Nan::New<String>("RegExp is not valid").ToLocalChecked()));
-    return shared_ptr<OnigResult>();
+    throw std::runtime_error("RegExp is not valid");
   }
 
   const UChar* searchData = reinterpret_cast<const UChar*>(data);

@@ -1,3 +1,4 @@
+require('../global')
 const fs = require('fs-extra')
 
 const { Fixture } = require('../helper')
@@ -26,8 +27,8 @@ describe('when a parent directory is renamed', function () {
     await matcher.watch([], {})
   })
 
-  afterEach(async function () {
-    await fixture.after(this.currentTest)
+  afterEach(async function (t) {
+    await fixture.after(t)
   })
 
   it('tracks the file rename across event batches', async function () {

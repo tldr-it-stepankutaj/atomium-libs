@@ -1,27 +1,30 @@
-#include <node.h>
-#include <v8.h>
+#include <napi.h>
+#include "./addon.h"
+#include "./conversions.h"
 #include "./language.h"
 #include "./node.h"
 #include "./parser.h"
 #include "./query.h"
 #include "./tree.h"
 #include "./tree_cursor.h"
-#include "./conversions.h"
 
 namespace node_tree_sitter {
 
-using namespace v8;
+Napi::Object InitAll(Napi::Env env, Napi::Object exports) {
+  auto data = new AddonData();
+  env.SetInstanceData(data);
+  data->exports = Napi::Persistent(exports);
 
-void InitAll(Local<Object> exports) {
-  InitConversions(exports);
-  node_methods::Init(exports);
-  language_methods::Init(exports);
-  Parser::Init(exports);
-  Query::Init(exports);
-  Tree::Init(exports);
-  TreeCursor::Init(exports);
+  InitConversions(env, exports);
+  node_methods::Init(env, exports);
+  language_methods::Init(env, exports);
+  Parser::Init(env, exports);
+  Query::Init(env, exports);
+  Tree::Init(env, exports);
+  TreeCursor::Init(env, exports);
+  return exports;
 }
 
-NODE_MODULE(tree_sitter_runtime_binding, InitAll)
+NODE_API_MODULE(tree_sitter_runtime_binding, InitAll)
 
 }  // namespace node_tree_sitter

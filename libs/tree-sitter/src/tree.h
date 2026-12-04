@@ -1,44 +1,45 @@
 #ifndef NODE_TREE_SITTER_TREE_H_
 #define NODE_TREE_SITTER_TREE_H_
 
-#include <v8.h>
-#include <nan.h>
-#include <node_object_wrap.h>
+#include <napi.h>
 #include <unordered_map>
 #include <tree_sitter/api.h>
 
 namespace node_tree_sitter {
 
-class Tree : public Nan::ObjectWrap {
+class Tree : public Napi::ObjectWrap<Tree> {
  public:
-  static void Init(v8::Local<v8::Object> exports);
-  static v8::Local<v8::Value> NewInstance(TSTree *);
-  static const Tree *UnwrapTree(const v8::Local<v8::Value> &);
+  static void Init(Napi::Env env, Napi::Object exports);
+  // Takes ownership of `tree`; returns null for a null tree.
+  static Napi::Value NewInstance(Napi::Env, TSTree *);
+  // Returns nullptr if `value` is not a Tree.
+  static const Tree *UnwrapTree(Napi::Value);
 
+  explicit Tree(const Napi::CallbackInfo &);
+  ~Tree();
+
+  // A JS node object held weakly. The entry is owned by the finalizer attached
+  // to the JS object; `tree` is cleared when the tree dies first.
   struct NodeCacheEntry {
     Tree *tree;
     const void *key;
-    v8::Persistent<v8::Object> node;
+    napi_ref node;
   };
 
   TSTree *tree_;
   std::unordered_map<const void *, NodeCacheEntry *> cached_nodes_;
 
+  // The live JS node for a cache entry, or an empty value if collected.
+  Napi::Value CachedNode(Napi::Env, const void *id) const;
+
  private:
-  explicit Tree(TSTree *);
-  ~Tree();
-
-  static void New(const Nan::FunctionCallbackInfo<v8::Value> &);
-  static void Edit(const Nan::FunctionCallbackInfo<v8::Value> &);
-  static void RootNode(const Nan::FunctionCallbackInfo<v8::Value> &);
-  static void PrintDotGraph(const Nan::FunctionCallbackInfo<v8::Value> &);
-  static void GetEditedRange(const Nan::FunctionCallbackInfo<v8::Value> &);
-  static void GetChangedRanges(const Nan::FunctionCallbackInfo<v8::Value> &);
-  static void CacheNode(const Nan::FunctionCallbackInfo<v8::Value> &);
-  static void CacheNodes(const Nan::FunctionCallbackInfo<v8::Value> &);
-
-  static Nan::Persistent<v8::Function> constructor;
-  static Nan::Persistent<v8::FunctionTemplate> constructor_template;
+  Napi::Value Edit(const Napi::CallbackInfo &);
+  Napi::Value RootNode(const Napi::CallbackInfo &);
+  Napi::Value PrintDotGraph(const Napi::CallbackInfo &);
+  Napi::Value GetEditedRange(const Napi::CallbackInfo &);
+  Napi::Value GetChangedRanges(const Napi::CallbackInfo &);
+  Napi::Value CacheNode(const Napi::CallbackInfo &);
+  Napi::Value CacheNodes(const Napi::CallbackInfo &);
 };
 
 }  // namespace node_tree_sitter

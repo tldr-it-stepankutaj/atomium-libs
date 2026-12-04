@@ -1,6 +1,6 @@
 var path = require('path');
 var Promise = require('any-promise');
-var bindings = require('../build/Release/spellchecker.node');
+var bindings = require('node-gyp-build')(path.join(__dirname, '..'));
 
 var Spellchecker = bindings.Spellchecker;
 

@@ -1,331 +1,289 @@
 #include "../includes/NSFW.h"
 
-#if defined(_WIN32)
-#include <windows.h>
-#define sleep_for_ms(ms) Sleep(ms)
-#else
-#include <unistd.h>
-#define sleep_for_ms(ms) usleep(ms * 1000)
-#endif
+#include <chrono>
+#include <cmath>
+#include <utility>
 
-#pragma unmanaged
-Persistent<v8::Function> NSFW::constructor;
+namespace {
 
-NSFW::NSFW(uint32_t debounceMS, std::string path, Callback *eventCallback, Callback *errorCallback):
-  mDebounceMS(debounceMS),
-  mErrorCallback(errorCallback),
-  mEventCallback(eventCallback),
-  mInterface(NULL),
-  mInterfaceLockValid(false),
-  mPath(path),
-  mRunning(false) {
-    HandleScope scope;
-    v8::Local<v8::Object> obj = New<v8::Object>();
-    mPersistentHandle.Reset(obj);
-    mInterfaceLockValid = uv_mutex_init(&mInterfaceLock) == 0;
+bool isUint32(const Napi::Value &value) {
+  if (!value.IsNumber()) {
+    return false;
   }
+  double d = value.As<Napi::Number>().DoubleValue();
+  return std::isfinite(d) && d >= 0 && d <= 4294967295.0 && std::floor(d) == d && !(d == 0 && std::signbit(d));
+}
+
+[[noreturn]] void throwError(Napi::Env env, const char *message) {
+  throw Napi::Error::New(env, message);
+}
+
+}  // namespace
+
+// ---- Start / Stop workers -------------------------------------------------
+
+class NSFW::StartWorker : public Napi::AsyncWorker {
+public:
+  StartWorker(Napi::Function callback, NSFW *nsfw) : Napi::AsyncWorker(callback, "nsfw.start"), mNSFW(nsfw) {}
+
+  void Execute() override {
+    try {
+      std::lock_guard<std::mutex> lock(mNSFW->mStateMutex);
+      NativeInterface *iface = new NativeInterface(mNSFW->mPath);
+      if (iface->isWatching()) {
+        mNSFW->mInterface = iface;
+        mNSFW->mRunning = true;
+        mNSFW->mPollThread = std::thread(&NSFW::pollForEvents, mNSFW);
+      } else {
+        delete iface;
+      }
+      mNSFW->mStarting = false;
+    } catch (const std::exception &e) {
+      {
+        std::lock_guard<std::mutex> lock(mNSFW->mStateMutex);
+        mNSFW->mStarting = false;
+      }
+      SetError(e.what());
+    }
+  }
+
+  void OnOK() override {
+    Napi::Env env = Env();
+    Napi::HandleScope scope(env);
+    bool watching;
+    {
+      std::lock_guard<std::mutex> lock(mNSFW->mStateMutex);
+      watching = mNSFW->mInterface != nullptr;
+    }
+    if (!watching) {
+      mNSFW->releaseJsResources();
+      Callback().Call(env.Global(), {Napi::Error::New(env, "NSFW was unable to start watching that directory.").Value()});
+    } else {
+      Callback().Call(env.Global(), {});
+    }
+  }
+
+  void OnError(const Napi::Error &e) override {
+    mNSFW->releaseJsResources();
+    Callback().Call(Env().Global(), {e.Value()});
+  }
+
+private:
+  NSFW *mNSFW;
+};
+
+class NSFW::StopWorker : public Napi::AsyncWorker {
+public:
+  StopWorker(Napi::Function callback, NSFW *nsfw) : Napi::AsyncWorker(callback, "nsfw.stop"), mNSFW(nsfw) {}
+
+  void Execute() override {
+    mNSFW->shutdownThread();
+    std::lock_guard<std::mutex> lock(mNSFW->mStateMutex);
+    delete mNSFW->mInterface;
+    mNSFW->mInterface = nullptr;
+    mNSFW->mStopping = false;
+  }
+
+  void OnOK() override {
+    Napi::Env env = Env();
+    Napi::HandleScope scope(env);
+    mNSFW->releaseJsResources();
+    Callback().Call(env.Global(), {});
+  }
+
+  void OnError(const Napi::Error &e) override {
+    mNSFW->releaseJsResources();
+    Callback().Call(Env().Global(), {e.Value()});
+  }
+
+private:
+  NSFW *mNSFW;
+};
+
+// ---- NSFW -----------------------------------------------------------------
+
+Napi::Function NSFW::Init(Napi::Env env) {
+  return DefineClass(env, "NSFW", {
+    InstanceMethod("start", &NSFW::Start),
+    InstanceMethod("stop", &NSFW::Stop),
+  });
+}
+
+NSFW::NSFW(const Napi::CallbackInfo &info) :
+  Napi::ObjectWrap<NSFW>(info),
+  mDebounceMS(0),
+  mHasTsfn(false),
+  mInterface(nullptr),
+  mStarting(false),
+  mStopping(false),
+  mRunning(false) {
+  Napi::Env env = info.Env();
+
+  if (info.Length() < 1 || !isUint32(info[0])) {
+    throwError(env, "First argument of constructor must be a positive integer.");
+  }
+  if (info.Length() < 2 || !info[1].IsString()) {
+    throwError(env, "Second argument of constructor must be a path.");
+  }
+  if (info.Length() < 3 || !info[2].IsFunction()) {
+    throwError(env, "Third argument of constructor must be a callback.");
+  }
+  if (info.Length() < 4 || !info[3].IsFunction()) {
+    throwError(env, "Fourth argument of constructor must be a callback.");
+  }
+
+  mDebounceMS = info[0].As<Napi::Number>().Uint32Value();
+  mPath = info[1].As<Napi::String>().Utf8Value();
+  mEventCallback = Napi::Persistent(info[2].As<Napi::Function>());
+  mErrorCallback = Napi::Persistent(info[3].As<Napi::Function>());
+}
 
 NSFW::~NSFW() {
-  if (mInterface != NULL) {
-    delete mInterface;
-  }
-  delete mEventCallback;
-  delete mErrorCallback;
+  // Only reached on garbage collection (the wrapper is pinned while running) or environment teardown.
+  shutdownThread();
+  delete mInterface;
+  mInterface = nullptr;
+}
 
-  if (mInterfaceLockValid) {
-    uv_mutex_destroy(&mInterfaceLock);
+void NSFW::shutdownThread() {
+  {
+    std::lock_guard<std::mutex> lock(mWaitMutex);
+    mRunning = false;
+  }
+  mWaitCv.notify_all();
+  if (mPollThread.joinable()) {
+    mPollThread.join();
   }
 }
 
-void NSFW::cleanupEventCallback(void *arg) {
-  EventBaton *baton = (EventBaton *)arg;
-  delete baton;
-}
-
-void NSFW::fireErrorCallback(uv_async_t *handle) {
-  Nan::HandleScope scope;
-  ErrorBaton *baton = (ErrorBaton *)handle->data;
-  v8::Local<v8::Value> argv[] = {
-    New<v8::String>(baton->error).ToLocalChecked()
-  };
-  baton->nsfw->mErrorCallback->Call(1, argv);
-  delete baton;
-}
-
-void NSFW::fireEventCallback(uv_async_t *handle) {
-  Nan::HandleScope scope;
-  EventBaton *baton = (EventBaton *)handle->data;
-  if (baton->events->empty()) {
-    uv_thread_t cleanup;
-    uv_thread_create(&cleanup, NSFW::cleanupEventCallback, baton);
-
-    #if defined(__APPLE_CC__) ||  defined(__linux__) || defined(__FreeBSD__)
-    pthread_detach(cleanup);
-    #endif
-
-    return;
+void NSFW::releaseJsResources() {
+  if (mHasTsfn) {
+    mEventTsfn.Release();
+    mErrorTsfn.Release();
+    mHasTsfn = false;
   }
-
-  v8::Local<v8::Array> eventArray = New<v8::Array>((int)baton->events->size());
-
-  v8::Local<v8::Context> context = Nan::GetCurrentContext();
-  for (unsigned int i = 0; i < baton->events->size(); ++i) {
-    v8::Local<v8::Object> jsEvent = New<v8::Object>();
-
-
-    jsEvent->Set(context, New<v8::String>("action").ToLocalChecked(), New<v8::Number>((*baton->events)[i]->type));
-    jsEvent->Set(context, New<v8::String>("directory").ToLocalChecked(), New<v8::String>((*baton->events)[i]->fromDirectory).ToLocalChecked());
-
-    if ((*baton->events)[i]->type == RENAMED) {
-      jsEvent->Set(context, New<v8::String>("oldFile").ToLocalChecked(), New<v8::String>((*baton->events)[i]->fromFile).ToLocalChecked());
-      jsEvent->Set(context, New<v8::String>("newDirectory").ToLocalChecked(), New<v8::String>((*baton->events)[i]->toDirectory).ToLocalChecked());
-      jsEvent->Set(context, New<v8::String>("newFile").ToLocalChecked(), New<v8::String>((*baton->events)[i]->toFile).ToLocalChecked());
-    } else {
-      jsEvent->Set(context, New<v8::String>("file").ToLocalChecked(), New<v8::String>((*baton->events)[i]->fromFile).ToLocalChecked());
-    }
-
-    eventArray->Set(context, i, jsEvent);
+  if (!mSelfRef.IsEmpty()) {
+    mSelfRef.Reset();
   }
-
-  v8::Local<v8::Value> argv[] = {
-    eventArray
-  };
-
-  baton->nsfw->mEventCallback->Call(1, argv);
-
-  uv_thread_t cleanup;
-  uv_thread_create(&cleanup, NSFW::cleanupEventCallback, baton);
-
-  #if defined(__APPLE_CC__) ||  defined(__linux__) || defined(__FreeBSD__)
-  pthread_detach(cleanup);
-  #endif
 }
 
-void NSFW::pollForEvents(void *arg) {
-  NSFW *nsfw = (NSFW *)arg;
-  while(nsfw->mRunning) {
-    uv_mutex_lock(&nsfw->mInterfaceLock);
+void NSFW::waitFor(uint32_t ms) {
+  std::unique_lock<std::mutex> lock(mWaitMutex);
+  mWaitCv.wait_for(lock, std::chrono::milliseconds(ms), [this] { return !mRunning.load(); });
+}
 
-    if (nsfw->mInterface->hasErrored()) {
-      ErrorBaton *baton = new ErrorBaton;
-      baton->nsfw = nsfw;
-      baton->error = nsfw->mInterface->getError();
-
-      nsfw->mErrorCallbackAsync.data = (void *)baton;
-      uv_async_send(&nsfw->mErrorCallbackAsync);
-      nsfw->mRunning = false;
-      uv_mutex_unlock(&nsfw->mInterfaceLock);
+void NSFW::pollForEvents() {
+  while (mRunning) {
+    if (mInterface->hasErrored()) {
+      auto *payload = new ErrorPayload{mInterface->getError()};
+      napi_status status = mErrorTsfn.NonBlockingCall(payload, [](Napi::Env env, Napi::Function callback, ErrorPayload *data) {
+        std::unique_ptr<ErrorPayload> owned(data);
+        if (env == nullptr || callback.IsEmpty()) {
+          return;
+        }
+        callback.Call(env.Global(), {Napi::String::New(env, owned->error)});
+      });
+      if (status != napi_ok) {
+        delete payload;
+      }
+      mRunning = false;
       break;
     }
-    auto events = nsfw->mInterface->getEvents();
-    if (events == NULL) {
-      uv_mutex_unlock(&nsfw->mInterfaceLock);
-      sleep_for_ms(50);
+
+    auto events = mInterface->getEvents();
+    if (events == nullptr) {
+      waitFor(50);
       continue;
     }
 
-    EventBaton *baton = new EventBaton;
-    baton->nsfw = nsfw;
-    baton->events = std::move(events);
-
-    nsfw->mEventCallbackAsync.data = (void *)baton;
-    uv_async_send(&nsfw->mEventCallbackAsync);
-
-    uv_mutex_unlock(&nsfw->mInterfaceLock);
-
-    sleep_for_ms(nsfw->mDebounceMS);
-  }
-}
-
-NAN_MODULE_INIT(NSFW::Init) {
-  Nan::HandleScope scope;
-
-  v8::Local<v8::FunctionTemplate> tpl = New<v8::FunctionTemplate>(JSNew);
-  tpl->SetClassName(New<v8::String>("NSFW").ToLocalChecked());
-  tpl->InstanceTemplate()->SetInternalFieldCount(1);
-
-  SetPrototypeMethod(tpl, "start", Start);
-  SetPrototypeMethod(tpl, "stop", Stop);
-
-  v8::Local<v8::Context> context = Nan::GetCurrentContext();
-  constructor.Reset(tpl->GetFunction(context).ToLocalChecked());
-  Set(target, New<v8::String>("NSFW").ToLocalChecked(), tpl->GetFunction(context).ToLocalChecked());
-}
-
-NAN_METHOD(NSFW::JSNew) {
-  if (!info.IsConstructCall()) {
-    const int argc = 4;
-    v8::Isolate *isolate = info.GetIsolate();
-    v8::Local<v8::Value> argv[argc] = {info[0], info[1], info[2], info[3]};
-    v8::Local<v8::Context> context = isolate->GetCurrentContext();
-    v8::Local<v8::Function> cons = v8::Local<v8::Function>::New(isolate, constructor);
-    info.GetReturnValue().Set(cons->NewInstance(context, argc, argv).ToLocalChecked());
-    return;
-  }
-
-  if (info.Length() < 1 || !info[0]->IsUint32()) {
-    return ThrowError("First argument of constructor must be a positive integer.");
-  }
-  if (info.Length() < 2 || !info[1]->IsString()) {
-    return ThrowError("Second argument of constructor must be a path.");
-  }
-  if (info.Length() < 3 || !info[2]->IsFunction()) {
-    return ThrowError("Third argument of constructor must be a callback.");
-  }
-  if (info.Length() < 4 || !info[3]->IsFunction()) {
-    return ThrowError("Fourth argument of constructor must be a callback.");
-  }
-
-  v8::Local<v8::Context> context = Nan::GetCurrentContext();
-  uint32_t debounceMS = info[0]->Uint32Value(context).FromJust();
-  Nan::Utf8String utf8Value(Nan::To<v8::String>(info[1]).ToLocalChecked());
-  std::string path = std::string(*utf8Value);
-  Callback *eventCallback = new Callback(info[2].As<v8::Function>());
-  Callback *errorCallback = new Callback(info[3].As<v8::Function>());
-
-  NSFW *nsfw = new NSFW(debounceMS, path, eventCallback, errorCallback);
-  nsfw->Wrap(info.This());
-  info.GetReturnValue().Set(info.This());
-}
-
-NAN_METHOD(NSFW::Start) {
-  Nan::HandleScope scope;
-
-  NSFW *nsfw = ObjectWrap::Unwrap<NSFW>(info.This());
-  if (!nsfw->mInterfaceLockValid) {
-    return ThrowError("NSFW failed to initialize properly. Try creating a new NSFW.");
-  }
-
-  if (
-    info.Length() < 1 ||
-    !info[0]->IsFunction()
-  ) {
-    return ThrowError("Must provide callback to start.");
-  }
-
-  Callback *callback = new Callback(info[0].As<v8::Function>());
-
-  if (nsfw->mInterface != NULL) {
-    v8::Local<v8::Value> argv[1] = {
-      Nan::Error("This NSFW cannot be started, because it is already running.")
-    };
-    callback->Call(1, argv);
-    delete callback;
-    return;
-  }
-
-  v8::Local<v8::Context> context = Nan::GetCurrentContext();
-  New(nsfw->mPersistentHandle)->Set(context, New("nsfw").ToLocalChecked(), info.This());
-
-  AsyncQueueWorker(new StartWorker(nsfw, callback));
-}
-
-NSFW::StartWorker::StartWorker(NSFW *nsfw, Callback *callback):
-  AsyncWorker(callback), mNSFW(nsfw) {
-    uv_async_init(uv_default_loop(), &nsfw->mErrorCallbackAsync, &NSFW::fireErrorCallback);
-    uv_async_init(uv_default_loop(), &nsfw->mEventCallbackAsync, &NSFW::fireEventCallback);
-  }
-
-void NSFW::StartWorker::Execute() {
-  uv_mutex_lock(&mNSFW->mInterfaceLock);
-
-  if (mNSFW->mInterface != NULL) {
-    uv_mutex_unlock(&mNSFW->mInterfaceLock);
-    return;
-  }
-
-  mNSFW->mInterface = new NativeInterface(mNSFW->mPath);
-  if (mNSFW->mInterface->isWatching()) {
-    mNSFW->mRunning = true;
-    uv_thread_create(&mNSFW->mPollThread, NSFW::pollForEvents, mNSFW);
-  } else {
-    delete mNSFW->mInterface;
-    mNSFW->mInterface = NULL;
-  }
-
-  uv_mutex_unlock(&mNSFW->mInterfaceLock);
-}
-
-void NSFW::StartWorker::HandleOKCallback() {
-  HandleScope();
-  if (mNSFW->mInterface == NULL) {
-    if (!mNSFW->mPersistentHandle.IsEmpty()) {
-      v8::Local<v8::Object> obj = New<v8::Object>();
-      mNSFW->mPersistentHandle.Reset(obj);
+    auto *payload = new EventPayload{std::move(events)};
+    napi_status status = mEventTsfn.NonBlockingCall(payload, [](Napi::Env env, Napi::Function callback, EventPayload *data) {
+      std::unique_ptr<EventPayload> owned(data);
+      if (env == nullptr || callback.IsEmpty()) {
+        return;
+      }
+      Napi::HandleScope scope(env);
+      const auto &events = *owned->events;
+      Napi::Array eventArray = Napi::Array::New(env, events.size());
+      for (size_t i = 0; i < events.size(); ++i) {
+        const Event &event = *events[i];
+        Napi::Object jsEvent = Napi::Object::New(env);
+        jsEvent.Set("action", Napi::Number::New(env, static_cast<double>(event.type)));
+        jsEvent.Set("directory", Napi::String::New(env, event.fromDirectory));
+        if (event.type == RENAMED) {
+          jsEvent.Set("oldFile", Napi::String::New(env, event.fromFile));
+          jsEvent.Set("newDirectory", Napi::String::New(env, event.toDirectory));
+          jsEvent.Set("newFile", Napi::String::New(env, event.toFile));
+        } else {
+          jsEvent.Set("file", Napi::String::New(env, event.fromFile));
+        }
+        eventArray.Set(static_cast<uint32_t>(i), jsEvent);
+      }
+      callback.Call(env.Global(), {eventArray});
+    });
+    if (status != napi_ok) {
+      delete payload;
+      if (status == napi_closing) {
+        // The environment is shutting down; nobody can receive events any more.
+        mRunning = false;
+        break;
+      }
     }
-    v8::Local<v8::Value> argv[1] = {
-      Nan::Error("NSFW was unable to start watching that directory.")
-    };
-    callback->Call(1, argv);
-  } else {
-    callback->Call(0, NULL);
+
+    waitFor(mDebounceMS);
   }
 }
 
-NAN_METHOD(NSFW::Stop) {
-  Nan::HandleScope scope;
+Napi::Value NSFW::Start(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
 
-  NSFW *nsfw = ObjectWrap::Unwrap<NSFW>(info.This());
-  if (!nsfw->mInterfaceLockValid) {
-    return ThrowError("NSFW failed to initialize properly. Try creating a new NSFW.");
+  if (info.Length() < 1 || !info[0].IsFunction()) {
+    throwError(env, "Must provide callback to start.");
+  }
+  Napi::Function callback = info[0].As<Napi::Function>();
+
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    if (mInterface != nullptr || mStarting || mStopping) {
+      callback.Call(env.Global(), {Napi::Error::New(env, "This NSFW cannot be started, because it is already running.").Value()});
+      return env.Undefined();
+    }
+    mStarting = true;
   }
 
-  if (
-    info.Length() < 1 ||
-    !info[0]->IsFunction()
-  ) {
-    return ThrowError("Must provide callback to stop.");
-  }
+  mEventTsfn = Napi::ThreadSafeFunction::New(env, mEventCallback.Value(), "nsfw.events", 0, 1);
+  mErrorTsfn = Napi::ThreadSafeFunction::New(env, mErrorCallback.Value(), "nsfw.errors", 0, 1);
+  mHasTsfn = true;
+  mSelfRef = Napi::Persistent(info.This().As<Napi::Object>());
 
-  Callback *callback = new Callback(info[0].As<v8::Function>());
-
-  if (nsfw->mInterface == NULL) {
-    v8::Local<v8::Value> argv[1] = {
-      Nan::Error("This NSFW cannot be stopped, because it is not running.")
-    };
-    callback->Call(1, argv);
-    delete callback;
-    return;
-  }
-
-  AsyncQueueWorker(new StopWorker(nsfw, callback));
+  (new StartWorker(callback, this))->Queue();
+  return env.Undefined();
 }
 
-NSFW::StopWorker::StopWorker(NSFW *nsfw, Callback *callback):
-  AsyncWorker(callback), mNSFW(nsfw) {}
+Napi::Value NSFW::Stop(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
 
-void NSFW::StopWorker::Execute() {
-  uv_mutex_lock(&mNSFW->mInterfaceLock);
-  if (mNSFW->mInterface == NULL) {
-    uv_mutex_unlock(&mNSFW->mInterfaceLock);
-    return;
+  if (info.Length() < 1 || !info[0].IsFunction()) {
+    throwError(env, "Must provide callback to stop.");
   }
-  uv_mutex_unlock(&mNSFW->mInterfaceLock);
+  Napi::Function callback = info[0].As<Napi::Function>();
 
-  // unlock the mInterfaceLock mutex while operate on the running identifier
-  mNSFW->mRunning = false;
-
-  uv_thread_join(&mNSFW->mPollThread);
-
-  uv_mutex_lock(&mNSFW->mInterfaceLock);
-  delete mNSFW->mInterface;
-  mNSFW->mInterface = NULL;
-
-  uv_mutex_unlock(&mNSFW->mInterfaceLock);
-}
-
-void NSFW::StopWorker::HandleOKCallback() {
-  HandleScope();
-
-  if (!mNSFW->mPersistentHandle.IsEmpty()) {
-    v8::Local<v8::Object> obj = New<v8::Object>();
-    mNSFW->mPersistentHandle.Reset(obj);
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    if (mInterface == nullptr || mStopping) {
+      callback.Call(env.Global(), {Napi::Error::New(env, "This NSFW cannot be stopped, because it is not running.").Value()});
+      return env.Undefined();
+    }
+    mStopping = true;
   }
 
-  uv_close(reinterpret_cast<uv_handle_t*>(&mNSFW->mErrorCallbackAsync), nullptr);
-  uv_close(reinterpret_cast<uv_handle_t*>(&mNSFW->mEventCallbackAsync), nullptr);
-
-  callback->Call(0, NULL);
+  (new StopWorker(callback, this))->Queue();
+  return env.Undefined();
 }
 
-NODE_MODULE(nsfw, NSFW::Init)
+static Napi::Object InitModule(Napi::Env env, Napi::Object exports) {
+  exports.Set("NSFW", NSFW::Init(env));
+  return exports;
+}
+
+NODE_API_MODULE(nsfw, InitModule)

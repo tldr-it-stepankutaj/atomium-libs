@@ -1,54 +1,57 @@
 #include "text-buffer.h"
 #include "text-buffer-wrapper.h"
 #include "text-buffer-snapshot-wrapper.h"
+#include "addon-data.h"
 
-using namespace v8;
+struct PendingSnapshot {
+  std::shared_ptr<TextBufferState> owner;
+  TextBuffer::Snapshot *snapshot;
+};
+static thread_local PendingSnapshot *pending_snapshot = nullptr;
 
-static Nan::Persistent<v8::Function> snapshot_wrapper_constructor;
-
-void TextBufferSnapshotWrapper::init() {
-  auto class_name = Nan::New("Snapshot").ToLocalChecked();
-
-  auto constructor_template = Nan::New<FunctionTemplate>(construct);
-  constructor_template->SetClassName(class_name);
-  constructor_template->InstanceTemplate()->SetInternalFieldCount(1);
-
-  const auto &prototype_template = constructor_template->PrototypeTemplate();
-  Nan::SetTemplate(prototype_template, Nan::New("destroy").ToLocalChecked(), Nan::New<FunctionTemplate>(destroy), None);
-
-  snapshot_wrapper_constructor.Reset(Nan::GetFunction(constructor_template).ToLocalChecked());
+void TextBufferSnapshotWrapper::init(Napi::Env env) {
+  Napi::Function constructor = DefineClass(env, "Snapshot", {
+    InstanceMethod<&TextBufferSnapshotWrapper::destroy>("destroy", napi_default_method),
+  });
+  addon_data(env)->snapshot_ctor = Napi::Persistent(constructor);
 }
 
-TextBufferSnapshotWrapper::TextBufferSnapshotWrapper(Local<Object> js_buffer, void *snapshot) :
-  snapshot{snapshot} {
-  slices_ = reinterpret_cast<TextBuffer::Snapshot *>(snapshot)->primitive_chunks();
-  js_text_buffer.Reset(Isolate::GetCurrent(), js_buffer);
+TextBufferSnapshotWrapper::TextBufferSnapshotWrapper(const Napi::CallbackInfo &info) :
+  Napi::ObjectWrap<TextBufferSnapshotWrapper>(info),
+  snapshot{nullptr} {
+  PendingSnapshot *pending = pending_snapshot;
+  pending_snapshot = nullptr;
+  if (pending) {
+    snapshot = pending->snapshot;
+    pending->snapshot = nullptr;
+    slices_ = snapshot->primitive_chunks();
+    owner = pending->owner;
+  }
 }
 
 TextBufferSnapshotWrapper::~TextBufferSnapshotWrapper() {
+  if (snapshot) delete snapshot;
+}
+
+Napi::Value TextBufferSnapshotWrapper::new_instance(
+  Napi::Env env, std::shared_ptr<TextBufferState> owner, TextBuffer::Snapshot *snapshot
+) {
+  PendingSnapshot pending{owner, snapshot};
+  pending_snapshot = &pending;
+  Napi::Object result;
+  try {
+    result = addon_data(env)->snapshot_ctor.New({});
+  } catch (...) {
+    pending_snapshot = nullptr;
+    delete pending.snapshot;
+    throw;
+  }
+  return result;
+}
+
+void TextBufferSnapshotWrapper::destroy(const Napi::CallbackInfo &) {
   if (snapshot) {
-    delete reinterpret_cast<TextBuffer::Snapshot *>(snapshot);
-  }
-}
-
-Local<Value> TextBufferSnapshotWrapper::new_instance(Local<Object> js_buffer, void *snapshot) {
-  Local<Object> result;
-  if (Nan::NewInstance(Nan::New(snapshot_wrapper_constructor)).ToLocal(&result)) {
-    (new TextBufferSnapshotWrapper(js_buffer, snapshot))->Wrap(result);
-    return result;
-  } else {
-    return Nan::Null();
-  }
-}
-
-void TextBufferSnapshotWrapper::construct(const Nan::FunctionCallbackInfo<Value> &info) {
-  info.GetReturnValue().Set(Nan::Null());
-}
-
-void TextBufferSnapshotWrapper::destroy(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto reader = Nan::ObjectWrap::Unwrap<TextBufferSnapshotWrapper>(Nan::To<Object>(info.This()).ToLocalChecked());
-  if (reader->snapshot) {
-    delete reinterpret_cast<TextBuffer::Snapshot *>(reader->snapshot);
-    reader->snapshot = nullptr;
+    delete snapshot;
+    snapshot = nullptr;
   }
 }

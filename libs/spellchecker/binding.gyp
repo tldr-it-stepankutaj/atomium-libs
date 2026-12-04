@@ -13,11 +13,18 @@
     ],
   },
   'target_defaults': {
-    'cflags_cc': ['-std=c++20'],  # atomium: Electron 45 / V8 requires C++20
+    # N-API: no V8 headers, so no C++20 requirement and no per-Electron rebuilds.
+    'defines': ['NAPI_VERSION=8', 'NAPI_CPP_EXCEPTIONS'],
+    'cflags!': ['-fno-exceptions'],
+    'cflags_cc!': ['-fno-exceptions'],
+    'cflags_cc': ['-std=c++17', '-fexceptions'],
     'conditions': [
       ['OS=="win"', {
         'msvs_settings': {
-          'VCCLCompilerTool': { 'AdditionalOptions': ['/std:c++20'] },
+          'VCCLCompilerTool': {
+            'ExceptionHandling': 1,
+            'AdditionalOptions': ['/std:c++17'],
+          },
         },
         'msvs_disabled_warnings': [
           4267,  # conversion from 'size_t' to 'int', possible loss of data
@@ -27,8 +34,10 @@
       }],
       ['OS=="mac"', {
         'xcode_settings': {
-           'CLANG_CXX_LIBRARY': 'libc++',
-           'CLANG_CXX_LANGUAGE_STANDARD': 'c++20'
+          'GCC_ENABLE_CPP_EXCEPTIONS': 'YES',
+          'CLANG_CXX_LIBRARY': 'libc++',
+          'CLANG_CXX_LANGUAGE_STANDARD': 'c++17',
+          'MACOSX_DEPLOYMENT_TARGET': '11.0',
         }
       }]
     ],
@@ -36,7 +45,23 @@
   'targets': [
     {
       'target_name': 'spellchecker',
-      'include_dirs': [ '<!(node -e "require(\'nan\')")' ],
+      'defines': ['NAPI_VERSION=8', 'NAPI_CPP_EXCEPTIONS'],
+      'cflags!': ['-fno-exceptions'],
+      'cflags_cc!': ['-fno-exceptions'],
+      'cflags_cc': ['-std=c++17', '-fexceptions'],
+      'xcode_settings': {
+        'GCC_ENABLE_CPP_EXCEPTIONS': 'YES',
+        'CLANG_CXX_LIBRARY': 'libc++',
+        'CLANG_CXX_LANGUAGE_STANDARD': 'c++17',
+        'MACOSX_DEPLOYMENT_TARGET': '11.0',
+      },
+      'msvs_settings': {
+        'VCCLCompilerTool': {
+          'ExceptionHandling': 1,
+          'AdditionalOptions': ['/std:c++17'],
+        },
+      },
+      'include_dirs': [ '<!(node -p "require(\'node-addon-api\').include_dir")' ],
       'sources': [
         'src/main.cc',
         'src/worker.cc'

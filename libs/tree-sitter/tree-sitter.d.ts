@@ -1,10 +1,22 @@
 declare module "tree-sitter" {
   class Parser {
     parse(input: string | Parser.Input, previousTree?: Parser.Tree, options?: {bufferSize?: number, includedRanges?: Parser.Range[]}): Parser.Tree;
+    parseTextBuffer(
+      buffer: Parser.TextBufferLike,
+      previousTree?: Parser.Tree,
+      options?: {syncTimeoutMicros?: number, includedRanges?: Parser.Range[]}
+    ): Parser.Tree | Promise<Parser.Tree>;
+    parseTextBufferSync(
+      buffer: Parser.TextBufferLike,
+      previousTree?: Parser.Tree,
+      options?: {includedRanges?: Parser.Range[]}
+    ): Parser.Tree;
     getLanguage(): any;
-    setLanguage(language: any): void;
-    getLogger(): Parser.Logger;
-    setLogger(logFunc: Parser.Logger): void;
+    /** Accepts `{name, language}` grammars (node-addon-api) and legacy nan grammars. */
+    setLanguage(language: any): this;
+    getLogger(): Parser.Logger | null;
+    setLogger(logFunc: Parser.Logger | null | false): this;
+    printDotGraphs(enabled?: boolean): this;
   }
 
   namespace Parser {
@@ -35,6 +47,12 @@ declare module "tree-sitter" {
       type: "parse" | "lex"
     ) => void;
 
+    /** The part of a superstring `TextBuffer` that `parseTextBuffer*` uses. */
+    export interface TextBufferLike {
+      getText(): string;
+      getTextInRange(range: {start: Point, end: Point}): string;
+    }
+
     export interface Input {
       seek(index: number): void;
       read(): any;
@@ -43,6 +61,7 @@ declare module "tree-sitter" {
     export interface SyntaxNode {
       tree: Tree;
       type: string;
+      typeId: number;
       isNamed: boolean;
       text: string;
       startPosition: Point;
@@ -90,6 +109,7 @@ declare module "tree-sitter" {
       nodeType: string;
       nodeText: string;
       nodeIsNamed: boolean;
+      currentFieldName?: string;
       startPosition: Point;
       endPosition: Point;
       startIndex: number;
@@ -106,10 +126,36 @@ declare module "tree-sitter" {
     export interface Tree {
       readonly rootNode: SyntaxNode;
 
-      edit(delta: Edit): Tree;
+      readonly input: string | Input | TextBufferLike;
+      readonly language: any;
+
+      edit(delta: Edit): void;
       walk(): TreeCursor;
+      printDotGraph(): this;
       getChangedRanges(other: Tree): Range[];
-      getEditedRange(other: Tree): Range;
+      getEditedRange(): Range | undefined;
+    }
+
+    export interface QueryCapture {
+      name: string;
+      node: SyntaxNode;
+      setProperties?: {[property: string]: string | null};
+      assertedProperties?: {[property: string]: string | null};
+      refutedProperties?: {[property: string]: string | null};
+    }
+
+    export interface QueryMatch {
+      pattern: number;
+      captures: QueryCapture[];
+      setProperties?: {[property: string]: string | null};
+      assertedProperties?: {[property: string]: string | null};
+      refutedProperties?: {[property: string]: string | null};
+    }
+
+    export class Query {
+      constructor(language: any, source: string | Uint8Array);
+      matches(rootNode: SyntaxNode, startPosition?: Point, endPosition?: Point): QueryMatch[];
+      captures(rootNode: SyntaxNode, startPosition?: Point, endPosition?: Point): QueryCapture[];
     }
   }
 

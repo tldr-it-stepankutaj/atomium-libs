@@ -53,3 +53,15 @@ Verified: macOS arm64 (local), Linux (Debian trixie, GCC 14, arm64, in Docker, a
   non-const reference (MSVC C2440) -> `std::wstring wword`.
 - `libs/atom-watcher/src/helper/windows/helper.h`: the 1-argument `windows_error_result` called the 2-argument overload
   declared after it (MSVC C2672); added a forward declaration with the default template argument.
+
+## N-API migration (nan -> node-addon-api, prebuilt binaries)
+Goal: one ABI-stable binary per platform/arch that works for every Node and Electron version
+(no per-Electron rebuild, no V8 header breakage, no compiler needed on the user's machine).
+Pattern (see `libs/atom-fuzzy-native` as the reference):
+- `src/binding.cpp` on `node-addon-api` (`NAPI_VERSION=8`, C++ exceptions on); `binding.gyp` without V8/C++20 flags.
+- `lib/main.js` loads through `node-gyp-build` (`prebuilds/<platform>-<arch>/*.node`, fallback `build/Release`).
+- `npm run build` = `prebuildify --napi --strip` (one binary per OS/arch, built in CI and shipped in the tarball);
+  `package.json` has `"gypfile": false` so installing never runs `node-gyp rebuild`.
+- Tests with `node --test` (also run under Electron: `ELECTRON_RUN_AS_NODE=1 electron test/x.test.js`), typings in `lib/main.d.ts`.
+Migrated: `atom-fuzzy-native` (verified on Node 26 and Electron 45.6.1, macOS arm64).
+Upstream quirk kept: `Matcher` caches the previous query, so a changed `caseSensitive` between two identical queries yields stale results.

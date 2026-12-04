@@ -1,32 +1,37 @@
 #ifndef SUPERSTRING_TEXT_BUFFER_SNAPSHOT_WRAPPER_H
 #define SUPERSTRING_TEXT_BUFFER_SNAPSHOT_WRAPPER_H
 
-#include "nan.h"
+#include <napi.h>
 #include <string>
+#include <utility>
+#include <vector>
+#include <memory>
+#include "text-buffer.h"
+#include "text-buffer-wrapper.h"
 
-// This header can be included by other native node modules, allowing them
-// to access the content of a TextBuffer::Snapshot without having to call
-// any superstring APIs.
-
-class TextBufferSnapshotWrapper : public Nan::ObjectWrap {
+// A handle on a TextBuffer::Snapshot, returned by TextBuffer#getSnapshot().
+// Note: unlike the nan-based implementation, other native modules can no
+// longer unwrap this object through a V8 internal field; see PATCHES.md.
+class TextBufferSnapshotWrapper : public Napi::ObjectWrap<TextBufferSnapshotWrapper> {
 public:
-  static void init();
+  static void init(Napi::Env);
 
-  static v8::Local<v8::Value> new_instance(v8::Local<v8::Object>, void *);
+  // Takes ownership of `snapshot`.
+  static Napi::Value new_instance(Napi::Env, std::shared_ptr<TextBufferState> owner, TextBuffer::Snapshot *snapshot);
+
+  explicit TextBufferSnapshotWrapper(const Napi::CallbackInfo &info);
+  ~TextBufferSnapshotWrapper();
 
   inline const std::vector<std::pair<const char16_t *, uint32_t>> *slices() {
     return &slices_;
   }
 
 private:
-  TextBufferSnapshotWrapper(v8::Local<v8::Object> js_buffer, void *snapshot);
-  ~TextBufferSnapshotWrapper();
+  void destroy(const Napi::CallbackInfo &info);
 
-  static void construct(const Nan::FunctionCallbackInfo<v8::Value> &info);
-  static void destroy(const Nan::FunctionCallbackInfo<v8::Value> &info);
-
-  v8::Persistent<v8::Object> js_text_buffer;
-  void *snapshot;
+  // Declared first so it is released last (the snapshot needs the buffer alive).
+  std::shared_ptr<TextBufferState> owner;
+  TextBuffer::Snapshot *snapshot;
   std::vector<std::pair<const char16_t *, uint32_t>> slices_;
 };
 

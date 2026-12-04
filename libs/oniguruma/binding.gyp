@@ -4,6 +4,9 @@
       'target_name': 'oniguruma',
       'type': 'static_library',
       'conditions': [
+        ['OS=="mac"', {
+          'xcode_settings': {'MACOSX_DEPLOYMENT_TARGET': '11.0'},
+        }],
         ['OS=="win"', {
           'msvs_disabled_warnings': [
             4244,  # conversion from '__int64' to 'int', possible loss of data
@@ -96,7 +99,11 @@
       'dependencies': [
         'oniguruma'
       ],
-      'include_dirs': [ '<!(node -e "require(\'nan\')")' ],
+      'include_dirs': [ '<!(node -p "require(\'node-addon-api\').include_dir")' ],
+      # N-API: ABI-stable, no V8 headers (no C++20 requirement, no per-Electron rebuild)
+      'defines': ['NAPI_VERSION=8', 'NAPI_CPP_EXCEPTIONS'],
+      'cflags!': ['-fno-exceptions'],
+      'cflags_cc!': ['-fno-exceptions'],
       'sources': [
         'src/onig-result.cc',
         'src/onig-reg-exp.cc',
@@ -108,13 +115,16 @@
       'conditions': [
         ['OS=="mac"', {
           'xcode_settings': {
-            'OTHER_CPLUSPLUSFLAGS': ['-std=c++20', '-stdlib=libc++'],
-            'MACOSX_DEPLOYMENT_TARGET': '10.7.0',
+            'CLANG_CXX_LANGUAGE_STANDARD': 'c++17',
+            'CLANG_CXX_LIBRARY': 'libc++',
+            'GCC_ENABLE_CPP_EXCEPTIONS': 'YES',
+            'MACOSX_DEPLOYMENT_TARGET': '11.0',
           }
         }],
         ['OS in "linux solaris"', {
           'cflags': [
-            '-std=c++20',
+            '-std=c++17',
+            '-fexceptions',
             '-Wno-unused-result',
             '-Wno-missing-field-initializers',
           ],
@@ -130,7 +140,8 @@
           ],
           'msvs_settings': {
             'VCCLCompilerTool' : {
-              'AdditionalOptions' : ['/EHsc']
+              'ExceptionHandling': 1,
+              'AdditionalOptions' : ['/EHsc', '/std:c++17']
             }
           },
           'defines': [
@@ -140,7 +151,8 @@
         }],
         ['OS=="freebsd"', {
           'cflags': [
-            '-std=c++20',
+            '-std=c++17',
+            '-fexceptions',
           ]
         }]
       ]

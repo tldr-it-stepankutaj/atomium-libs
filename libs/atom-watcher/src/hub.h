@@ -2,7 +2,8 @@
 #define HUB_H
 
 #include <memory>
-#include <nan.h>
+#include <set>
+#include <napi.h>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -11,7 +12,8 @@
 #include "errable.h"
 #include "log.h"
 #include "message.h"
-#include "nan/async_callback.h"
+#include "main_notifier.h"
+#include "napi/async_callback.h"
 #include "polling/polling_thread.h"
 #include "result.h"
 #include "worker/worker_thread.h"
@@ -19,10 +21,13 @@
 class Hub : public Errable
 {
 public:
-  static Hub *get()
+  // Return the process-wide Hub, creating it on first use. A Hub is bound to the JavaScript environment that created
+  // it. If that environment has since been torn down (for example, a reloaded renderer), a fresh Hub is created. The
+  // old one is intentionally leaked: its threads cannot be safely joined once the environment is gone.
+  static Hub *get(Napi::Env env)
   {
-    if (the_hub == nullptr) {
-      the_hub = new Hub();
+    if (the_hub == nullptr || !the_hub->notifier.is_attached()) {
+      the_hub = new Hub(env);
     }
     return the_hub;
   }
@@ -161,6 +166,8 @@ public:
 
   void handle_events();
 
+  Napi::Env get_env() const { return env; }
+
 private:
   struct StatusReq
   {
@@ -181,19 +188,27 @@ private:
     std::unique_ptr<AsyncCallback> callback;
   };
 
-  Hub();
+  explicit Hub(Napi::Env env);
 
-  Result<> send_command(Thread &thread, CommandPayloadBuilder &&builder, std::unique_ptr<AsyncCallback> callback);
+  Result<> send_command(
+    Thread &thread, CommandPayloadBuilder &&builder, std::unique_ptr<AsyncCallback> callback, bool expect_ack = true);
 
   bool check_async(const std::unique_ptr<AsyncCallback> &callback);
 
   void handle_events_from(Thread &thread);
 
+  void update_keep_alive();
+
+  template <class F>
+  void guarded(F &&fn);
+
   void handle_completed_status(StatusReq &req);
 
   static Hub *the_hub;
 
-  uv_async_t event_handler{};
+  Napi::Env env;
+  MainNotifier notifier;
+  std::unique_ptr<Napi::Error> deferred_error;
 
   WorkerThread worker_thread;
   PollingThread polling_thread;
@@ -203,6 +218,9 @@ private:
   RequestID next_request_id;
 
   std::unordered_map<CommandID, std::unique_ptr<AsyncCallback>> pending_callbacks;
+  // Commands in `pending_callbacks` that are not guaranteed to be acknowledged (the worker never acks status requests).
+  // They stay counted in the status output, but must not keep the event loop alive.
+  std::set<CommandID> unacked_commands;
   std::unordered_map<RequestID, std::unique_ptr<StatusReq>> status_reqs;
   std::unordered_map<ChannelID, std::shared_ptr<AsyncCallback>> channel_callbacks;
 };

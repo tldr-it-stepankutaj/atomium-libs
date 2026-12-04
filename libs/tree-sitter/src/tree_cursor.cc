@@ -1,171 +1,128 @@
 #include "./tree_cursor.h"
-#include <nan.h>
-#include <tree_sitter/api.h>
-#include <v8.h>
-#include "./util.h"
+#include "./addon.h"
 #include "./conversions.h"
 #include "./node.h"
 #include "./tree.h"
 
 namespace node_tree_sitter {
 
-using namespace v8;
+void TreeCursor::Init(Napi::Env env, Napi::Object exports) {
+  Napi::Function ctor = DefineClass(env, "TreeCursor", {
+    InstanceAccessor("startIndex", &TreeCursor::StartIndex, nullptr, kAccessorAttributes),
+    InstanceAccessor("endIndex", &TreeCursor::EndIndex, nullptr, kAccessorAttributes),
+    InstanceAccessor("nodeType", &TreeCursor::NodeType, nullptr, kAccessorAttributes),
+    InstanceAccessor("nodeIsNamed", &TreeCursor::NodeIsNamed, nullptr, kAccessorAttributes),
+    InstanceAccessor("currentFieldName", &TreeCursor::CurrentFieldName, nullptr, kAccessorAttributes),
+    InstanceMethod("startPosition", &TreeCursor::StartPosition, kMethodAttributes),
+    InstanceMethod("endPosition", &TreeCursor::EndPosition, kMethodAttributes),
+    InstanceMethod("gotoParent", &TreeCursor::GotoParent, kMethodAttributes),
+    InstanceMethod("gotoFirstChild", &TreeCursor::GotoFirstChild, kMethodAttributes),
+    InstanceMethod("gotoFirstChildForIndex", &TreeCursor::GotoFirstChildForIndex, kMethodAttributes),
+    InstanceMethod("gotoNextSibling", &TreeCursor::GotoNextSibling, kMethodAttributes),
+    InstanceMethod("currentNode", &TreeCursor::CurrentNode, kMethodAttributes),
+    InstanceMethod("reset", &TreeCursor::Reset, kMethodAttributes),
+  });
+  GetAddonData(env)->tree_cursor_constructor = Napi::Persistent(ctor);
+  exports.Set("TreeCursor", ctor);
+}
 
-Nan::Persistent<Function> TreeCursor::constructor;
-
-void TreeCursor::Init(v8::Local<v8::Object> exports) {
-  Local<FunctionTemplate> tpl = Nan::New<FunctionTemplate>(New);
-  Local<String> class_name = Nan::New("TreeCursor").ToLocalChecked();
-  tpl->SetClassName(class_name);
-  tpl->InstanceTemplate()->SetInternalFieldCount(1);
-
-  GetterPair getters[] = {
-    {"startIndex", StartIndex},
-    {"endIndex", EndIndex},
-    {"nodeType", NodeType},
-    {"nodeIsNamed", NodeIsNamed},
-    {"currentFieldName", CurrentFieldName},
-  };
-
-  FunctionPair methods[] = {
-    {"startPosition", StartPosition},
-    {"endPosition", EndPosition},
-    {"gotoParent", GotoParent},
-    {"gotoFirstChild", GotoFirstChild},
-    {"gotoFirstChildForIndex", GotoFirstChildForIndex},
-    {"gotoNextSibling", GotoNextSibling},
-    {"currentNode", CurrentNode},
-    {"reset", Reset},
-  };
-
-  for (size_t i = 0; i < length_of_array(getters); i++) {
-    Nan::SetAccessor(
-      tpl->InstanceTemplate(),
-      Nan::New(getters[i].name).ToLocalChecked(),
-      getters[i].callback);
+TreeCursor::TreeCursor(const Napi::CallbackInfo &info)
+  : Napi::ObjectWrap<TreeCursor>(info), cursor_(), valid_(false) {
+  if (info.Length() < 1 || !info[0].IsExternal()) {
+    throw Napi::TypeError::New(info.Env(), "Illegal constructor");
   }
+  TSTreeCursor *boxed = info[0].As<Napi::External<TSTreeCursor>>().Data();
+  cursor_ = *boxed;
+  delete boxed;
+  valid_ = true;
+}
 
-  for (size_t i = 0; i < length_of_array(methods); i++) {
-    Nan::SetPrototypeMethod(tpl, methods[i].name, methods[i].callback);
+TreeCursor::~TreeCursor() {
+  if (valid_) ts_tree_cursor_delete(&cursor_);
+}
+
+Napi::Value TreeCursor::NewInstance(Napi::Env env, TSTreeCursor cursor) {
+  Napi::Function ctor = GetAddonData(env)->tree_cursor_constructor.Value();
+  return ctor.New({Napi::External<TSTreeCursor>::New(env, new TSTreeCursor(cursor))});
+}
+
+Napi::Value TreeCursor::GotoParent(const Napi::CallbackInfo &info) {
+  return Napi::Boolean::New(info.Env(), ts_tree_cursor_goto_parent(&cursor_));
+}
+
+Napi::Value TreeCursor::GotoFirstChild(const Napi::CallbackInfo &info) {
+  return Napi::Boolean::New(info.Env(), ts_tree_cursor_goto_first_child(&cursor_));
+}
+
+Napi::Value TreeCursor::GotoFirstChildForIndex(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  uint32_t index;
+  try {
+    index = ToUint32(info[0]);
+  } catch (const Napi::Error &) {
+    throw Napi::TypeError::New(env, "Argument must be an integer");
   }
-
-  Local<Function> constructor_local = Nan::GetFunction(tpl).ToLocalChecked();
-  Nan::Set(exports, class_name, constructor_local);
-  constructor.Reset(Nan::Persistent<Function>(constructor_local));
+  int64_t child_index = ts_tree_cursor_goto_first_child_for_byte(&cursor_, index * 2);
+  if (child_index < 0) return env.Null();
+  return Napi::Number::New(env, static_cast<uint32_t>(child_index));
 }
 
-Local<Value> TreeCursor::NewInstance(TSTreeCursor cursor) {
-  Local<Object> self;
-  MaybeLocal<Object> maybe_self = Nan::New(constructor)->NewInstance(Nan::GetCurrentContext());
-  if (maybe_self.ToLocal(&self)) {
-    (new TreeCursor(cursor))->Wrap(self);
-    return self;
-  } else {
-    return Nan::Null();
-  }
+Napi::Value TreeCursor::GotoNextSibling(const Napi::CallbackInfo &info) {
+  return Napi::Boolean::New(info.Env(), ts_tree_cursor_goto_next_sibling(&cursor_));
 }
 
-TreeCursor::TreeCursor(TSTreeCursor cursor) : cursor_(cursor) {}
-
-TreeCursor::~TreeCursor() { ts_tree_cursor_delete(&cursor_); }
-
-void TreeCursor::New(const Nan::FunctionCallbackInfo<Value> &info) {
-  info.GetReturnValue().Set(Nan::Null());
+Napi::Value TreeCursor::StartPosition(const Napi::CallbackInfo &info) {
+  TSNode node = ts_tree_cursor_current_node(&cursor_);
+  TransferPoint(info.Env(), ts_node_start_point(node));
+  return info.Env().Undefined();
 }
 
-void TreeCursor::GotoParent(const Nan::FunctionCallbackInfo<Value> &info) {
-  TreeCursor *cursor = Nan::ObjectWrap::Unwrap<TreeCursor>(info.This());
-  bool result = ts_tree_cursor_goto_parent(&cursor->cursor_);
-  info.GetReturnValue().Set(Nan::New(result));
+Napi::Value TreeCursor::EndPosition(const Napi::CallbackInfo &info) {
+  TSNode node = ts_tree_cursor_current_node(&cursor_);
+  TransferPoint(info.Env(), ts_node_end_point(node));
+  return info.Env().Undefined();
 }
 
-void TreeCursor::GotoFirstChild(const Nan::FunctionCallbackInfo<Value> &info) {
-  TreeCursor *cursor = Nan::ObjectWrap::Unwrap<TreeCursor>(info.This());
-  bool result = ts_tree_cursor_goto_first_child(&cursor->cursor_);
-  info.GetReturnValue().Set(Nan::New(result));
+Napi::Value TreeCursor::CurrentNode(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  const Tree *tree = Tree::UnwrapTree(info.This().As<Napi::Object>().Get("tree"));
+  if (!tree) throw Napi::TypeError::New(env, "Argument must be a tree");
+  TSNode node = ts_tree_cursor_current_node(&cursor_);
+  return node_methods::GetMarshalNode(env, tree, node);
 }
 
-void TreeCursor::GotoFirstChildForIndex(const Nan::FunctionCallbackInfo<Value> &info) {
-  TreeCursor *cursor = Nan::ObjectWrap::Unwrap<TreeCursor>(info.This());
-  auto maybe_index = Nan::To<uint32_t>(info[0]);
-  if (maybe_index.IsNothing()) {
-    Nan::ThrowTypeError("Argument must be an integer");
-    return;
-  }
-  uint32_t goal_byte = maybe_index.FromJust() * 2;
-  int64_t child_index = ts_tree_cursor_goto_first_child_for_byte(&cursor->cursor_, goal_byte);
-  if (child_index < 0) {
-    info.GetReturnValue().Set(Nan::Null());
-  } else {
-    info.GetReturnValue().Set(Nan::New(static_cast<uint32_t>(child_index)));
-  }
+Napi::Value TreeCursor::Reset(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  const Tree *tree = Tree::UnwrapTree(info.This().As<Napi::Object>().Get("tree"));
+  TSNode node = node_methods::UnmarshalNode(env, tree);
+  ts_tree_cursor_reset(&cursor_, node);
+  return env.Undefined();
 }
 
-void TreeCursor::GotoNextSibling(const Nan::FunctionCallbackInfo<Value> &info) {
-  TreeCursor *cursor = Nan::ObjectWrap::Unwrap<TreeCursor>(info.This());
-  bool result = ts_tree_cursor_goto_next_sibling(&cursor->cursor_);
-  info.GetReturnValue().Set(Nan::New(result));
+Napi::Value TreeCursor::NodeType(const Napi::CallbackInfo &info) {
+  TSNode node = ts_tree_cursor_current_node(&cursor_);
+  return Napi::String::New(info.Env(), ts_node_type(node));
 }
 
-void TreeCursor::StartPosition(const Nan::FunctionCallbackInfo<Value> &info) {
-  TreeCursor *cursor = Nan::ObjectWrap::Unwrap<TreeCursor>(info.This());
-  TSNode node = ts_tree_cursor_current_node(&cursor->cursor_);
-  TransferPoint(ts_node_start_point(node));
+Napi::Value TreeCursor::NodeIsNamed(const Napi::CallbackInfo &info) {
+  TSNode node = ts_tree_cursor_current_node(&cursor_);
+  return Napi::Boolean::New(info.Env(), ts_node_is_named(node));
 }
 
-void TreeCursor::EndPosition(const Nan::FunctionCallbackInfo<Value> &info) {
-  TreeCursor *cursor = Nan::ObjectWrap::Unwrap<TreeCursor>(info.This());
-  TSNode node = ts_tree_cursor_current_node(&cursor->cursor_);
-  TransferPoint(ts_node_end_point(node));
+Napi::Value TreeCursor::CurrentFieldName(const Napi::CallbackInfo &info) {
+  const char *field_name = ts_tree_cursor_current_field_name(&cursor_);
+  if (field_name) return Napi::String::New(info.Env(), field_name);
+  return info.Env().Undefined();
 }
 
-void TreeCursor::CurrentNode(const Nan::FunctionCallbackInfo<Value> &info) {
-  TreeCursor *cursor = Nan::ObjectWrap::Unwrap<TreeCursor>(info.This());
-  Local<String> key = Nan::New<String>("tree").ToLocalChecked();
-  const Tree *tree = Tree::UnwrapTree(Nan::Get(info.This(), key).ToLocalChecked());
-  TSNode node = ts_tree_cursor_current_node(&cursor->cursor_);
-  node_methods::MarshalNode(info, tree, node);
+Napi::Value TreeCursor::StartIndex(const Napi::CallbackInfo &info) {
+  TSNode node = ts_tree_cursor_current_node(&cursor_);
+  return ByteCountToJS(info.Env(), ts_node_start_byte(node));
 }
 
-void TreeCursor::Reset(const Nan::FunctionCallbackInfo<Value> &info) {
-  TreeCursor *cursor = Nan::ObjectWrap::Unwrap<TreeCursor>(info.This());
-  Local<String> key = Nan::New<String>("tree").ToLocalChecked();
-  const Tree *tree = Tree::UnwrapTree(Nan::Get(info.This(), key).ToLocalChecked());
-  TSNode node = node_methods::UnmarshalNode(tree);
-  ts_tree_cursor_reset(&cursor->cursor_, node);
+Napi::Value TreeCursor::EndIndex(const Napi::CallbackInfo &info) {
+  TSNode node = ts_tree_cursor_current_node(&cursor_);
+  return ByteCountToJS(info.Env(), ts_node_end_byte(node));
 }
 
-void TreeCursor::NodeType(v8::Local<v8::String> prop, const Nan::PropertyCallbackInfo<v8::Value> &info) {
-  TreeCursor *cursor = Nan::ObjectWrap::Unwrap<TreeCursor>(info.This());
-  TSNode node = ts_tree_cursor_current_node(&cursor->cursor_);
-  info.GetReturnValue().Set(Nan::New(ts_node_type(node)).ToLocalChecked());
-}
-
-void TreeCursor::NodeIsNamed(v8::Local<v8::String> prop, const Nan::PropertyCallbackInfo<v8::Value> &info) {
-  TreeCursor *cursor = Nan::ObjectWrap::Unwrap<TreeCursor>(info.This());
-  TSNode node = ts_tree_cursor_current_node(&cursor->cursor_);
-
-  info.GetReturnValue().Set(Nan::New(ts_node_is_named(node)));
-}
-
-void TreeCursor::CurrentFieldName(v8::Local<v8::String> prop, const Nan::PropertyCallbackInfo<v8::Value> &info) {
-  TreeCursor *cursor = Nan::ObjectWrap::Unwrap<TreeCursor>(info.This());
-  const char *field_name = ts_tree_cursor_current_field_name(&cursor->cursor_);
-  if (field_name) {
-    info.GetReturnValue().Set(Nan::New(field_name).ToLocalChecked());
-  }
-}
-
-void TreeCursor::StartIndex(v8::Local<v8::String> prop, const Nan::PropertyCallbackInfo<v8::Value> &info) {
-  TreeCursor *cursor = Nan::ObjectWrap::Unwrap<TreeCursor>(info.This());
-  TSNode node = ts_tree_cursor_current_node(&cursor->cursor_);
-  info.GetReturnValue().Set(ByteCountToJS(ts_node_start_byte(node)));
-}
-
-void TreeCursor::EndIndex(v8::Local<v8::String> prop, const Nan::PropertyCallbackInfo<v8::Value> &info) {
-  TreeCursor *cursor = Nan::ObjectWrap::Unwrap<TreeCursor>(info.This());
-  TSNode node = ts_tree_cursor_current_node(&cursor->cursor_);
-  info.GetReturnValue().Set(ByteCountToJS(ts_node_end_byte(node)));
-}
-
-}
+}  // namespace node_tree_sitter

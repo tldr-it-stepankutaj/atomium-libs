@@ -1,7 +1,13 @@
 #include "text-buffer-wrapper.h"
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
 #include <sstream>
 #include <iomanip>
+#include <mutex>
+#include <shared_mutex>
 #include <stdio.h>
+#include "addon-data.h"
 #include "number-conversion.h"
 #include "point-wrapper.h"
 #include "range-wrapper.h"
@@ -12,16 +18,15 @@
 #include "text-writer.h"
 #include "text-slice.h"
 #include "text-diff.h"
-#include "noop.h"
 #include <sys/stat.h>
 
-using namespace v8;
 using std::move;
 using std::pair;
 using std::string;
 using std::u16string;
 using std::vector;
 using std::wstring;
+using number_conversion::uint32_from_js;
 
 using SubsequenceMatch = TextBuffer::SubsequenceMatch;
 
@@ -72,348 +77,304 @@ static FILE *open_file(const std::string &name, const char *flags) {
 
 static size_t CHUNK_SIZE = 10 * 1024;
 
-class RegexWrapper : public Nan::ObjectWrap {
- public:
-  Regex regex;
-  static Nan::Persistent<Function> constructor;
-  static void construct(const Nan::FunctionCallbackInfo<v8::Value> &info) {}
+static const char *cached_regex_key = "__textBufferRegex";
+static const napi_type_tag regex_type_tag = {0x5a8c3f1e7b2d4096ULL, 0x9d41c6e08f3b7a25ULL};
+using SharedRegex = std::shared_ptr<Regex>;
 
-  RegexWrapper(Regex &&regex) : regex{move(regex)} {}
+static bool is_regexp(Napi::Env env, Napi::Value value) {
+  if (!value.IsObject() || value.IsFunction()) return false;
+  Napi::Object object = value.As<Napi::Object>();
+  if (object.InstanceOf(addon_data(env)->regexp_ctor.Value())) return true;
 
-  static const Regex *regex_from_js(const Local<Value> &value) {
-    Local<String> js_pattern;
-    Local<RegExp> js_regex;
-    Local<String> cache_key = Nan::New("__textBufferRegex").ToLocalChecked();
-    bool ignore_case = false;
-    bool unicode = false;
+  // A RegExp created in another realm (vm context, iframe) isn't an instance of
+  // this realm's RegExp.
+  Napi::Function to_string = env.Global().Get("Object").As<Napi::Object>()
+    .Get("prototype").As<Napi::Object>().Get("toString").As<Napi::Function>();
+  Napi::Value tag = to_string.Call(object, {});
+  return tag.IsString() && tag.As<Napi::String>().Utf8Value() == "[object RegExp]";
+}
 
-    if (value->IsString()) {
-      js_pattern = Local<String>::Cast(value);
-    } else if (value->IsRegExp()) {
-      js_regex = Local<RegExp>::Cast(value);
-      Local<Value> stored_regex = Nan::Get(js_regex, cache_key).ToLocalChecked();
-      if (!stored_regex->IsUndefined()) {
-        return &Nan::ObjectWrap::Unwrap<RegexWrapper>(Nan::To<Object>(stored_regex).ToLocalChecked())->regex;
-      }
-      js_pattern = js_regex->GetSource();
-      if (js_regex->GetFlags() & RegExp::kIgnoreCase) ignore_case = true;
-      if (js_regex->GetFlags() & RegExp::kUnicode) unicode = true;
-    } else {
-      Nan::ThrowTypeError("Argument must be a RegExp");
-      return nullptr;
+// Compiles a pattern given as a string or RegExp. Compiled RegExps are cached
+// on the RegExp object itself, so repeated searches don't recompile.
+static SharedRegex regex_from_js(Napi::Value value) {
+  Napi::Env env = value.Env();
+  Napi::Object js_regex;
+  u16string pattern;
+  bool ignore_case = false;
+  bool unicode = false;
+
+  if (value.IsString()) {
+    pattern = string_conversion::string_from_js(value);
+  } else if (is_regexp(env, value)) {
+    js_regex = value.As<Napi::Object>();
+    Napi::Value stored = js_regex.Get(cached_regex_key);
+    if (stored.IsExternal()) {
+      auto external = stored.As<Napi::External<SharedRegex>>();
+      if (external.CheckTypeTag(&regex_type_tag)) return *external.Data();
     }
-
-    u16string error_message;
-    optional<u16string> pattern = string_conversion::string_from_js(js_pattern);
-    Regex regex(*pattern, &error_message, ignore_case, unicode);
-    if (!error_message.empty()) {
-      Nan::ThrowError(string_conversion::string_to_js(error_message));
-      return nullptr;
-    }
-
-    Local<Object> result;
-    if (!Nan::New(constructor)->NewInstance(Nan::GetCurrentContext()).ToLocal(&result)) {
-      Nan::ThrowError("Could not create regex wrapper");
-      return nullptr;
-    }
-
-    auto regex_wrapper = new RegexWrapper(move(regex));
-    regex_wrapper->Wrap(result);
-    if (!js_regex.IsEmpty()) Nan::Set(js_regex, cache_key, result);
-    return &regex_wrapper->regex;
+    pattern = string_conversion::string_from_js(js_regex.Get("source"));
+    Napi::Value flags = js_regex.Get("flags");
+    string flag_string = flags.IsString() ? flags.As<Napi::String>().Utf8Value() : "";
+    ignore_case = flag_string.find('i') != string::npos;
+    unicode = flag_string.find('u') != string::npos;
+  } else {
+    throw Napi::TypeError::New(env, "Argument must be a RegExp");
   }
 
-  static void init() {
-    Local<FunctionTemplate> constructor_template = Nan::New<FunctionTemplate>(construct);
-    constructor_template->SetClassName(Nan::New<String>("TextBufferRegex").ToLocalChecked());
-    constructor_template->InstanceTemplate()->SetInternalFieldCount(1);
-    constructor.Reset(Nan::GetFunction(constructor_template).ToLocalChecked());
+  u16string error_message;
+  auto regex = std::make_shared<Regex>(pattern, &error_message, ignore_case, unicode);
+  if (!error_message.empty()) {
+    // new Error(message)
+    Napi::Value js_error = env.Global().Get("Error").As<Napi::Function>().New({
+      string_conversion::string_to_js(env, error_message)
+    });
+    throw Napi::Error(env, js_error);
   }
-};
 
-Nan::Persistent<Function> RegexWrapper::constructor;
+  if (!js_regex.IsEmpty()) {
+    auto external = Napi::External<SharedRegex>::New(
+      env,
+      new SharedRegex(regex),
+      [](Napi::Env, SharedRegex *regex) { delete regex; }
+    );
+    external.TypeTag(&regex_type_tag);
+    try {
+      js_regex.Set(cached_regex_key, external);
+    } catch (const Napi::Error &) {
+      // e.g. a frozen RegExp: just don't cache
+    }
+  }
+  return regex;
+}
 
-class SubsequenceMatchWrapper : public Nan::ObjectWrap {
+// A subsequence match is an object of class `SubsequenceMatch` with own,
+// enumerable `score`, `matchIndices` and `word` properties (the JS wrapper
+// adds `positions`).
+class SubsequenceMatchWrapper {
 public:
-  static Nan::Persistent<Function> constructor;
-
-  SubsequenceMatchWrapper(SubsequenceMatch &&match) :
-    match(std::move(match)) {}
-
-  static void init() {
-    Local<FunctionTemplate> constructor_template = Nan::New<FunctionTemplate>();
-    constructor_template->SetClassName(Nan::New<String>("SubsequenceMatch").ToLocalChecked());
-    constructor_template->InstanceTemplate()->SetInternalFieldCount(1);
-    const auto &instance_template = constructor_template->InstanceTemplate();
-
-    Nan::SetAccessor(instance_template, Nan::New("word").ToLocalChecked(), get_word);
-    Nan::SetAccessor(instance_template, Nan::New("matchIndices").ToLocalChecked(), get_match_indices);
-    Nan::SetAccessor(instance_template, Nan::New("score").ToLocalChecked(), get_score);
-
-    constructor.Reset(Nan::GetFunction(constructor_template).ToLocalChecked());
+  static void init(Napi::Env env) {
+    addon_data(env)->subsequence_match_ctor = Napi::Persistent(
+      Napi::Function::New(env, [](const Napi::CallbackInfo &) {}, "SubsequenceMatch")
+    );
   }
 
-  static Local<Value> from_subsequence_match(SubsequenceMatch match) {
-    Local<Object> result;
-    if (Nan::NewInstance(Nan::New(constructor)).ToLocal(&result)) {
-      (new SubsequenceMatchWrapper(std::move(match)))->Wrap(result);
-      return result;
-    } else {
-      return Nan::Null();
-    }
-  }
+  static Napi::Value from_subsequence_match(Napi::Env env, const SubsequenceMatch &match) {
+    Napi::Object result = addon_data(env)->subsequence_match_ctor.New({});
+    result.Set("score", Napi::Number::New(env, match.score));
 
- private:
-  static void get_word(v8::Local<v8::String> property, const Nan::PropertyCallbackInfo<v8::Value> &info) {
-    SubsequenceMatch &match = Nan::ObjectWrap::Unwrap<SubsequenceMatchWrapper>(info.This())->match;
-    info.GetReturnValue().Set(string_conversion::string_to_js(match.word));
-  }
-
-  static void get_match_indices(v8::Local<v8::String> property, const Nan::PropertyCallbackInfo<v8::Value> &info) {
-    SubsequenceMatch &match = Nan::ObjectWrap::Unwrap<SubsequenceMatchWrapper>(info.This())->match;
-    Local<Array> js_result = Nan::New<Array>();
+    Napi::Array match_indices = Napi::Array::New(env, match.match_indices.size());
     for (size_t i = 0; i < match.match_indices.size(); i++) {
-      Nan::Set(js_result, i, Nan::New<Integer>(match.match_indices[i]));
+      match_indices.Set(static_cast<uint32_t>(i), Napi::Number::New(env, match.match_indices[i]));
     }
-    info.GetReturnValue().Set(js_result);
-  }
+    result.Set("matchIndices", match_indices);
 
-  static void get_score(v8::Local<v8::String> property, const Nan::PropertyCallbackInfo<v8::Value> &info) {
-    SubsequenceMatch &match = Nan::ObjectWrap::Unwrap<SubsequenceMatchWrapper>(info.This())->match;
-    info.GetReturnValue().Set(Nan::New<Integer>(match.score));
+    result.Set("word", string_conversion::string_to_js(env, match.word));
+    return result;
   }
-
-  TextBuffer::SubsequenceMatch match;
 };
 
-Nan::Persistent<Function> SubsequenceMatchWrapper::constructor;
-
-void TextBufferWrapper::init(Local<Object> exports) {
-  Local<FunctionTemplate> constructor_template = Nan::New<FunctionTemplate>(construct);
-  constructor_template->SetClassName(Nan::New<String>("TextBuffer").ToLocalChecked());
-  constructor_template->InstanceTemplate()->SetInternalFieldCount(1);
-  const auto &prototype_template = constructor_template->PrototypeTemplate();
-  Nan::SetTemplate(prototype_template, Nan::New("delete").ToLocalChecked(), Nan::New<FunctionTemplate>(noop), None);
-  Nan::SetTemplate(prototype_template, Nan::New("getLength").ToLocalChecked(), Nan::New<FunctionTemplate>(get_length), None);
-  Nan::SetTemplate(prototype_template, Nan::New("getExtent").ToLocalChecked(), Nan::New<FunctionTemplate>(get_extent), None);
-  Nan::SetTemplate(prototype_template, Nan::New("getLineCount").ToLocalChecked(), Nan::New<FunctionTemplate>(get_line_count), None);
-  Nan::SetTemplate(prototype_template, Nan::New("hasAstral").ToLocalChecked(), Nan::New<FunctionTemplate>(has_astral), None);
-  Nan::SetTemplate(prototype_template, Nan::New("getCharacterAtPosition").ToLocalChecked(), Nan::New<FunctionTemplate>(get_character_at_position), None);
-  Nan::SetTemplate(prototype_template, Nan::New("getTextInRange").ToLocalChecked(), Nan::New<FunctionTemplate>(get_text_in_range), None);
-  Nan::SetTemplate(prototype_template, Nan::New("setTextInRange").ToLocalChecked(), Nan::New<FunctionTemplate>(set_text_in_range), None);
-  Nan::SetTemplate(prototype_template, Nan::New("getText").ToLocalChecked(), Nan::New<FunctionTemplate>(get_text), None);
-  Nan::SetTemplate(prototype_template, Nan::New("setText").ToLocalChecked(), Nan::New<FunctionTemplate>(set_text), None);
-  Nan::SetTemplate(prototype_template, Nan::New("lineForRow").ToLocalChecked(), Nan::New<FunctionTemplate>(line_for_row), None);
-  Nan::SetTemplate(prototype_template, Nan::New("lineLengthForRow").ToLocalChecked(), Nan::New<FunctionTemplate>(line_length_for_row), None);
-  Nan::SetTemplate(prototype_template, Nan::New("lineEndingForRow").ToLocalChecked(), Nan::New<FunctionTemplate>(line_ending_for_row), None);
-  Nan::SetTemplate(prototype_template, Nan::New("getLines").ToLocalChecked(), Nan::New<FunctionTemplate>(get_lines), None);
-  Nan::SetTemplate(prototype_template, Nan::New("characterIndexForPosition").ToLocalChecked(), Nan::New<FunctionTemplate>(character_index_for_position), None);
-  Nan::SetTemplate(prototype_template, Nan::New("positionForCharacterIndex").ToLocalChecked(), Nan::New<FunctionTemplate>(position_for_character_index), None);
-  Nan::SetTemplate(prototype_template, Nan::New("isModified").ToLocalChecked(), Nan::New<FunctionTemplate>(is_modified), None);
-  Nan::SetTemplate(prototype_template, Nan::New("load").ToLocalChecked(), Nan::New<FunctionTemplate>(load), None);
-  Nan::SetTemplate(prototype_template, Nan::New("baseTextMatchesFile").ToLocalChecked(), Nan::New<FunctionTemplate>(base_text_matches_file), None);
-  Nan::SetTemplate(prototype_template, Nan::New("save").ToLocalChecked(), Nan::New<FunctionTemplate>(save), None);
-  Nan::SetTemplate(prototype_template, Nan::New("loadSync").ToLocalChecked(), Nan::New<FunctionTemplate>(load_sync), None);
-  Nan::SetTemplate(prototype_template, Nan::New("serializeChanges").ToLocalChecked(), Nan::New<FunctionTemplate>(serialize_changes), None);
-  Nan::SetTemplate(prototype_template, Nan::New("deserializeChanges").ToLocalChecked(), Nan::New<FunctionTemplate>(deserialize_changes), None);
-  Nan::SetTemplate(prototype_template, Nan::New("reset").ToLocalChecked(), Nan::New<FunctionTemplate>(reset), None);
-  Nan::SetTemplate(prototype_template, Nan::New("baseTextDigest").ToLocalChecked(), Nan::New<FunctionTemplate>(base_text_digest), None);
-  Nan::SetTemplate(prototype_template, Nan::New("find").ToLocalChecked(), Nan::New<FunctionTemplate>(find), None);
-  Nan::SetTemplate(prototype_template, Nan::New("findSync").ToLocalChecked(), Nan::New<FunctionTemplate>(find_sync), None);
-  Nan::SetTemplate(prototype_template, Nan::New("findAll").ToLocalChecked(), Nan::New<FunctionTemplate>(find_all), None);
-  Nan::SetTemplate(prototype_template, Nan::New("findAllSync").ToLocalChecked(), Nan::New<FunctionTemplate>(find_all_sync), None);
-  Nan::SetTemplate(prototype_template, Nan::New("findAndMarkAllSync").ToLocalChecked(), Nan::New<FunctionTemplate>(find_and_mark_all_sync), None);
-  Nan::SetTemplate(prototype_template, Nan::New("findWordsWithSubsequenceInRange").ToLocalChecked(), Nan::New<FunctionTemplate>(find_words_with_subsequence_in_range), None);
-  Nan::SetTemplate(prototype_template, Nan::New("getDotGraph").ToLocalChecked(), Nan::New<FunctionTemplate>(dot_graph), None);
-  Nan::SetTemplate(prototype_template, Nan::New("getSnapshot").ToLocalChecked(), Nan::New<FunctionTemplate>(get_snapshot), None);
-  RegexWrapper::init();
-  SubsequenceMatchWrapper::init();
-  Nan::Set(exports, Nan::New("TextBuffer").ToLocalChecked(), Nan::GetFunction(constructor_template).ToLocalChecked());
+void TextBufferWrapper::init(Napi::Env env, Napi::Object exports) {
+  Napi::Function constructor = DefineClass(env, "TextBuffer", {
+    InstanceMethod<&TextBufferWrapper::delete_>("delete", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::get_length>("getLength", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::get_extent>("getExtent", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::get_line_count>("getLineCount", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::has_astral>("hasAstral", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::get_character_at_position>("getCharacterAtPosition", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::get_text_in_range>("getTextInRange", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::set_text_in_range>("setTextInRange", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::get_text>("getText", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::set_text>("setText", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::line_for_row>("lineForRow", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::line_length_for_row>("lineLengthForRow", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::line_ending_for_row>("lineEndingForRow", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::get_lines>("getLines", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::character_index_for_position>("characterIndexForPosition", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::position_for_character_index>("positionForCharacterIndex", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::is_modified>("isModified", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::load>("load", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::base_text_matches_file>("baseTextMatchesFile", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::save>("save", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::load_sync>("loadSync", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::serialize_changes>("serializeChanges", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::deserialize_changes>("deserializeChanges", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::reset>("reset", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::base_text_digest>("baseTextDigest", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::find>("find", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::find_sync>("findSync", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::find_all>("findAll", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::find_all_sync>("findAllSync", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::find_and_mark_all_sync>("findAndMarkAllSync", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::find_words_with_subsequence_in_range>("findWordsWithSubsequenceInRange", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::dot_graph>("getDotGraph", napi_default_method),
+    InstanceMethod<&TextBufferWrapper::get_snapshot>("getSnapshot", napi_default_method),
+  });
+  addon_data(env)->text_buffer_ctor = Napi::Persistent(constructor);
+  SubsequenceMatchWrapper::init(env);
+  exports.Set("TextBuffer", constructor);
 }
 
-void TextBufferWrapper::construct(const Nan::FunctionCallbackInfo<Value> &info) {
-  TextBufferWrapper *wrapper = new TextBufferWrapper();
-  if (info.Length() > 0 && info[0]->IsString()) {
-    auto text = string_conversion::string_from_js(info[0]);
-    if (text) {
-      wrapper->text_buffer.reset(move(*text));
-    }
+TextBufferWrapper *TextBufferWrapper::from_js(Napi::Value value) {
+  Napi::Env env = value.Env();
+  if (!value.IsObject() ||
+      !value.As<Napi::Object>().InstanceOf(addon_data(env)->text_buffer_ctor.Value())) {
+    throw Napi::TypeError::New(env, "Expected a TextBuffer");
   }
-  wrapper->Wrap(info.This());
+  return Unwrap(value.As<Napi::Object>());
 }
 
-void TextBufferWrapper::get_length(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  info.GetReturnValue().Set(Nan::New<Number>(text_buffer.size()));
-}
-
-void TextBufferWrapper::get_extent(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  info.GetReturnValue().Set(PointWrapper::from_point(text_buffer.extent()));
-}
-
-void TextBufferWrapper::get_line_count(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  info.GetReturnValue().Set(Nan::New(text_buffer.extent().row + 1));
-}
-
-void TextBufferWrapper::has_astral(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  info.GetReturnValue().Set(Nan::New(text_buffer.has_astral()));
-}
-
-void TextBufferWrapper::get_character_at_position(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  auto point = PointWrapper::point_from_js(info[0]);
-  if (point) {
-    info.GetReturnValue().Set(string_conversion::char_to_js(text_buffer.character_at(*point)));
+TextBufferWrapper::TextBufferWrapper(const Napi::CallbackInfo &info) :
+  Napi::ObjectWrap<TextBufferWrapper>(info),
+  state{std::make_shared<TextBufferState>()},
+  text_buffer{state->text_buffer} {
+  if (info.Length() > 0 && info[0].IsString()) {
+    text_buffer.reset(string_conversion::string_from_js(info[0]));
   }
 }
 
-void TextBufferWrapper::get_text_in_range(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  auto range = RangeWrapper::range_from_js(info[0]);
-  if (range) {
-    info.GetReturnValue().Set(string_conversion::string_to_js(text_buffer.text_in_range(*range)));
-  }
+void TextBufferWrapper::delete_(const Napi::CallbackInfo &) {}
+
+Napi::Value TextBufferWrapper::get_length(const Napi::CallbackInfo &info) {
+  return Napi::Number::New(info.Env(), text_buffer.size());
 }
 
-void TextBufferWrapper::get_text(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  info.GetReturnValue().Set(string_conversion::string_to_js(
+Napi::Value TextBufferWrapper::get_extent(const Napi::CallbackInfo &info) {
+  return PointWrapper::from_point(info.Env(), text_buffer.extent());
+}
+
+Napi::Value TextBufferWrapper::get_line_count(const Napi::CallbackInfo &info) {
+  return Napi::Number::New(info.Env(), text_buffer.extent().row + 1);
+}
+
+Napi::Value TextBufferWrapper::has_astral(const Napi::CallbackInfo &info) {
+  return Napi::Boolean::New(info.Env(), text_buffer.has_astral());
+}
+
+Napi::Value TextBufferWrapper::get_character_at_position(const Napi::CallbackInfo &info) {
+  Point point = PointWrapper::point_from_js(info[0]);
+  return string_conversion::char_to_js(info.Env(), text_buffer.character_at(point));
+}
+
+Napi::Value TextBufferWrapper::get_text_in_range(const Napi::CallbackInfo &info) {
+  Range range = RangeWrapper::range_from_js(info[0]);
+  return string_conversion::string_to_js(info.Env(), text_buffer.text_in_range(range));
+}
+
+Napi::Value TextBufferWrapper::get_text(const Napi::CallbackInfo &info) {
+  return string_conversion::string_to_js(
+    info.Env(),
     text_buffer.text(),
     "This buffer's content is too large to fit into a string.\n"
     "\n"
     "Consider using APIs like `getTextInRange` to access the data you need."
-  ));
+  );
 }
 
-void TextBufferWrapper::set_text_in_range(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto text_buffer_wrapper = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This());
-  text_buffer_wrapper->cancel_queued_workers();
-  auto &text_buffer = text_buffer_wrapper->text_buffer;
-  auto range = RangeWrapper::range_from_js(info[0]);
-  auto text = string_conversion::string_from_js(info[1]);
-  if (range && text) {
-    text_buffer.set_text_in_range(*range, move(*text));
+void TextBufferWrapper::set_text_in_range(const Napi::CallbackInfo &info) {
+  cancel_queued_workers();
+  Range range = RangeWrapper::range_from_js(info[0]);
+  u16string text = string_conversion::string_from_js(info[1]);
+  text_buffer.set_text_in_range(range, std::move(text));
+}
+
+void TextBufferWrapper::set_text(const Napi::CallbackInfo &info) {
+  cancel_queued_workers();
+  u16string text = string_conversion::string_from_js(info[0]);
+  text_buffer.set_text(std::move(text));
+}
+
+Napi::Value TextBufferWrapper::line_for_row(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  uint32_t row = uint32_from_js(info[0]);
+  if (row > text_buffer.extent().row) return env.Undefined();
+
+  napi_value result = nullptr;
+  text_buffer.with_line_for_row(row, [env, &result](const char16_t *data, uint32_t size) {
+    napi_create_string_utf16(env, data, size, &result);
+  });
+  if (!result) return env.Undefined();
+  return Napi::Value(env, result);
+}
+
+Napi::Value TextBufferWrapper::line_length_for_row(const Napi::CallbackInfo &info) {
+  auto result = text_buffer.line_length_for_row(uint32_from_js(info[0]));
+  if (result) return Napi::Number::New(info.Env(), *result);
+  return info.Env().Undefined();
+}
+
+Napi::Value TextBufferWrapper::line_ending_for_row(const Napi::CallbackInfo &info) {
+  auto result = text_buffer.line_ending_for_row(uint32_from_js(info[0]));
+  if (result) {
+    return Napi::String::New(info.Env(), reinterpret_cast<const char16_t *>(result));
   }
+  return info.Env().Undefined();
 }
 
-void TextBufferWrapper::set_text(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto text_buffer_wrapper = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This());
-  text_buffer_wrapper->cancel_queued_workers();
-  auto &text_buffer = text_buffer_wrapper->text_buffer;
-  auto text = string_conversion::string_from_js(info[0]);
-  if (text) {
-    text_buffer.set_text(move(*text));
-  }
-}
+Napi::Value TextBufferWrapper::get_lines(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  uint32_t row_count = text_buffer.extent().row + 1;
+  Napi::Array result = Napi::Array::New(env, row_count);
 
-void TextBufferWrapper::line_for_row(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  auto maybe_row = Nan::To<uint32_t>(info[0]);
-
-  if (maybe_row.IsJust()) {
-    uint32_t row = maybe_row.FromJust();
-    if (row <= text_buffer.extent().row) {
-      text_buffer.with_line_for_row(row, [&info](const char16_t *data, uint32_t size) {
-        Local<String> result;
-        if (Nan::New<String>(reinterpret_cast<const uint16_t *>(data), size).ToLocal(&result)) {
-          info.GetReturnValue().Set(result);
-        }
-      });
-    }
-  }
-}
-
-void TextBufferWrapper::line_length_for_row(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  auto maybe_row = Nan::To<uint32_t>(info[0]);
-  if (maybe_row.IsJust()) {
-    auto result = text_buffer.line_length_for_row(maybe_row.FromJust());
-    if (result) {
-      info.GetReturnValue().Set(Nan::New<Number>(*result));
-    }
-  }
-}
-
-void TextBufferWrapper::line_ending_for_row(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  auto maybe_row = Nan::To<uint32_t>(info[0]);
-  if (maybe_row.IsJust()) {
-    auto result = text_buffer.line_ending_for_row(maybe_row.FromJust());
-    if (result) {
-      info.GetReturnValue().Set(Nan::New<String>(result).ToLocalChecked());
-    }
-  }
-}
-
-void TextBufferWrapper::get_lines(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  auto result = Nan::New<Array>();
-
-  for (uint32_t row = 0, row_count = text_buffer.extent().row + 1; row < row_count; row++) {
+  for (uint32_t row = 0; row < row_count; row++) {
     auto text = text_buffer.text_in_range({{row, 0}, {row, UINT32_MAX}});
-    Nan::Set(result, row, string_conversion::string_to_js(text));
+    result.Set(row, string_conversion::string_to_js(env, text));
   }
 
-  info.GetReturnValue().Set(result);
-}
-
-void TextBufferWrapper::character_index_for_position(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  auto position = PointWrapper::point_from_js(info[0]);
-  if (position) {
-    info.GetReturnValue().Set(
-      Nan::New<Number>(text_buffer.clip_position(*position).offset)
-    );
-  }
-}
-
-void TextBufferWrapper::position_for_character_index(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  auto maybe_offset = Nan::To<int64_t>(info[0]);
-  if (maybe_offset.IsJust()) {
-    int64_t offset = maybe_offset.FromJust();
-    info.GetReturnValue().Set(
-      PointWrapper::from_point(text_buffer.position_for_offset(
-        std::max<int64_t>(0, offset)
-      ))
-    );
-  }
-}
-
-static Local<Value> encode_ranges(const vector<Range> &ranges) {
-  auto length = ranges.size() * 4;
-  auto buffer = v8::ArrayBuffer::New(v8::Isolate::GetCurrent(), length * sizeof(uint32_t));
-  auto result = v8::Uint32Array::New(buffer, 0, length);
-  auto data = buffer->Data() /* PATCH(atomium): GetContents() removed from V8 */;
-  memcpy(data, ranges.data(), length * sizeof(uint32_t));
   return result;
 }
 
+Napi::Value TextBufferWrapper::character_index_for_position(const Napi::CallbackInfo &info) {
+  Point position = PointWrapper::point_from_js(info[0]);
+  return Napi::Number::New(info.Env(), text_buffer.clip_position(position).offset);
+}
+
+Napi::Value TextBufferWrapper::position_for_character_index(const Napi::CallbackInfo &info) {
+  int64_t offset = number_conversion::int64_from_js(info[0]);
+  return PointWrapper::from_point(
+    info.Env(),
+    text_buffer.position_for_offset(std::max<int64_t>(0, offset))
+  );
+}
+
+static Napi::Value encode_ranges(Napi::Env env, const vector<Range> &ranges) {
+  size_t length = ranges.size() * 4;
+  Napi::ArrayBuffer buffer = Napi::ArrayBuffer::New(env, length * sizeof(uint32_t));
+  if (length > 0) memcpy(buffer.Data(), ranges.data(), length * sizeof(uint32_t));
+  return Napi::Uint32Array::New(env, length, buffer, 0);
+}
+
+static Napi::Function callback_from_js(Napi::Value value) {
+  if (!value.IsFunction()) {
+    throw Napi::TypeError::New(value.Env(), "Expected a callback function");
+  }
+  return value.As<Napi::Function>();
+}
+
+static Range search_range_from_js(Napi::Value value) {
+  if (value.IsObject()) return RangeWrapper::range_from_js(value);
+  return Range::all_inclusive();
+}
+
 template <bool single_result>
-class TextBufferSearcher : public Nan::AsyncWorker {
-  const TextBuffer::Snapshot *snapshot;
-  const Regex *regex;
+class TextBufferSearcher : public Napi::AsyncWorker {
+  std::shared_ptr<TextBufferState> owner;  // outlives the snapshot
+  std::unique_ptr<TextBuffer::Snapshot> snapshot;
+  SharedRegex regex;
   Range search_range;
   vector<Range> matches;
-  Nan::Persistent<Value> argument;
 
 public:
-  TextBufferSearcher(Nan::Callback *completion_callback,
-                     const TextBuffer::Snapshot *snapshot,
-                     const Regex *regex,
-                     const Range &search_range,
-                     Local<Value> arg) :
+  TextBufferSearcher(Napi::Function completion_callback,
+                     std::shared_ptr<TextBufferState> owner,
+                     SharedRegex regex,
+                     const Range &search_range) :
     AsyncWorker(completion_callback, "TextBuffer.find"),
-    snapshot{snapshot},
+    owner{owner},
+    snapshot{owner->text_buffer.create_snapshot()},
     regex{regex},
-    search_range(search_range) {
-    argument.Reset(arg);
-  }
+    search_range(search_range) {}
 
-  void Execute() {
+  void Execute() override {
     if (single_result) {
       auto find_result = snapshot->find(*regex, search_range);
       if (find_result) {
@@ -424,245 +385,187 @@ public:
     }
   }
 
-  void HandleOKCallback() {
-    delete snapshot;
-    Local<Value> argv[] = {Nan::Null(), encode_ranges(matches)};
-    callback->Call(2, argv, async_resource);
+  void OnOK() override {
+    Napi::Env env = Env();
+    snapshot.reset();
+    Callback().Call(env.Global(), {env.Null(), encode_ranges(env, matches)});
   }
 };
 
-void TextBufferWrapper::find_sync(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  const Regex *regex = RegexWrapper::regex_from_js(info[0]);
-  if (regex) {
-    optional<Range> search_range;
-    if (info[1]->IsObject()) {
-      search_range = RangeWrapper::range_from_js(info[1]);
-      if (!search_range) return;
-    }
+Napi::Value TextBufferWrapper::find_sync(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  SharedRegex regex = regex_from_js(info[0]);
+  Range search_range = search_range_from_js(info[1]);
 
-    auto match = text_buffer.find(
-      *regex,
-      search_range ? *search_range : Range::all_inclusive()
-    );
-    vector<Range> matches;
-    if (match) matches.push_back(*match);
+  auto match = text_buffer.find(*regex, search_range);
+  vector<Range> matches;
+  if (match) matches.push_back(*match);
 
-    info.GetReturnValue().Set(encode_ranges(matches));
-  }
+  return encode_ranges(env, matches);
 }
 
-void TextBufferWrapper::find_all_sync(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  const Regex *regex = RegexWrapper::regex_from_js(info[0]);
-  if (regex) {
-    optional<Range> search_range;
-    if (info[1]->IsObject()) {
-      search_range = RangeWrapper::range_from_js(info[1]);
-      if (!search_range) return;
-    }
+Napi::Value TextBufferWrapper::find_all_sync(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  SharedRegex regex = regex_from_js(info[0]);
+  Range search_range = search_range_from_js(info[1]);
 
-    vector<Range> matches = text_buffer.find_all(
-      *regex,
-      search_range ? *search_range : Range::all_inclusive()
-    );
-
-    info.GetReturnValue().Set(encode_ranges(matches));
-  }
+  return encode_ranges(env, text_buffer.find_all(*regex, search_range));
 }
 
-void TextBufferWrapper::find_and_mark_all_sync(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
+Napi::Value TextBufferWrapper::find_and_mark_all_sync(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
   MarkerIndex *marker_index = MarkerIndexWrapper::from_js(info[0]);
-  if (!marker_index) return;
-  auto next_id = Nan::To<unsigned>(info[1]);
-  if (!next_id.IsJust()) return;
-  if (!info[2]->IsBoolean()) return;
-  bool exclusive = Nan::To<bool>(info[2]).FromMaybe(false);
+  if (!marker_index) return env.Undefined();
+  uint32_t next_id = uint32_from_js(info[1]);
+  if (!info[2].IsBoolean()) return env.Undefined();
+  bool exclusive = info[2].As<Napi::Boolean>().Value();
 
-  const Regex *regex = RegexWrapper::regex_from_js(info[3]);
-  if (regex) {
-    optional<Range> search_range;
-    if (info[4]->IsObject()) {
-      search_range = RangeWrapper::range_from_js(info[4]);
-      if (!search_range) return;
-    }
+  SharedRegex regex = regex_from_js(info[3]);
+  Range search_range = search_range_from_js(info[4]);
 
-    unsigned count = text_buffer.find_and_mark_all(
-      *marker_index,
-      next_id.FromJust(),
-      exclusive,
-      *regex,
-      search_range ? *search_range : Range::all_inclusive()
-    );
+  unsigned count = text_buffer.find_and_mark_all(
+    *marker_index,
+    next_id,
+    exclusive,
+    *regex,
+    search_range
+  );
 
-    info.GetReturnValue().Set(Nan::New<Number>(count));
-  }
+  return Napi::Number::New(env, count);
 }
 
-void TextBufferWrapper::find(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  auto callback = new Nan::Callback(info[1].As<Function>());
-  const Regex *regex = RegexWrapper::regex_from_js(info[0]);
-  if (regex) {
-    optional<Range> search_range;
-    if (info[2]->IsObject()) {
-      search_range = RangeWrapper::range_from_js(info[2]);
-      if (!search_range) return;
-    }
-    Nan::AsyncQueueWorker(new TextBufferSearcher<true>(
-      callback,
-      text_buffer.create_snapshot(),
-      regex,
-      search_range ? *search_range : Range::all_inclusive(),
-      info[0]
-    ));
-  }
+Napi::Value TextBufferWrapper::find(const Napi::CallbackInfo &info) {
+  Napi::Function callback = callback_from_js(info[1]);
+  SharedRegex regex = regex_from_js(info[0]);
+  Range search_range = search_range_from_js(info[2]);
+  (new TextBufferSearcher<true>(callback, state, regex, search_range))->Queue();
+  return info.Env().Undefined();
 }
 
-void TextBufferWrapper::find_all(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  auto callback = new Nan::Callback(info[1].As<Function>());
-  const Regex *regex = RegexWrapper::regex_from_js(info[0]);
-  if (regex) {
-    optional<Range> search_range;
-    if (info[2]->IsObject()) {
-      search_range = RangeWrapper::range_from_js(info[2]);
-      if (!search_range) return;
-    }
-    Nan::AsyncQueueWorker(new TextBufferSearcher<false>(
-      callback,
-      text_buffer.create_snapshot(),
-      regex,
-      search_range ? *search_range : Range::all_inclusive(),
-      info[0]
-    ));
-  }
+Napi::Value TextBufferWrapper::find_all(const Napi::CallbackInfo &info) {
+  Napi::Function callback = callback_from_js(info[1]);
+  SharedRegex regex = regex_from_js(info[0]);
+  Range search_range = search_range_from_js(info[2]);
+  (new TextBufferSearcher<false>(callback, state, regex, search_range))->Queue();
+  return info.Env().Undefined();
 }
 
-void TextBufferWrapper::find_words_with_subsequence_in_range(const Nan::FunctionCallbackInfo<v8::Value> &info) {
-  class FindWordsWithSubsequenceInRangeWorker : public Nan::AsyncWorker, public CancellableWorker {
-    Nan::Persistent<Object> buffer;
-    const TextBuffer::Snapshot *snapshot;
-    const u16string query;
-    const u16string extra_word_characters;
-    const size_t max_count;
-    const Range range;
-    vector<TextBuffer::SubsequenceMatch> result;
-    uv_rwlock_t snapshot_lock;
+class FindWordsWithSubsequenceInRangeWorker : public Napi::AsyncWorker, public CancellableWorker {
+  std::shared_ptr<TextBufferState> owner;
+  std::unique_ptr<TextBuffer::Snapshot> snapshot;
+  const u16string query;
+  const u16string extra_word_characters;
+  const size_t max_count;
+  const Range range;
+  vector<TextBuffer::SubsequenceMatch> result;
+  std::shared_mutex snapshot_lock;
 
-  public:
-    FindWordsWithSubsequenceInRangeWorker(Local<Object> buffer,
-                                   Nan::Callback *completion_callback,
-                                   const u16string query,
-                                   const u16string extra_word_characters,
-                                   const size_t max_count,
-                                   const Range range) :
-      AsyncWorker(completion_callback, "TextBuffer.findWordsWithSubsequence"),
-      query{query},
-      extra_word_characters{extra_word_characters},
-      max_count{max_count},
-      range(range) {
-      uv_rwlock_init(&snapshot_lock);
-      this->buffer.Reset(buffer);
-      auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(buffer)->text_buffer;
-      snapshot = text_buffer.create_snapshot();
+public:
+  FindWordsWithSubsequenceInRangeWorker(Napi::Function completion_callback,
+                                        std::shared_ptr<TextBufferState> owner,
+                                        const u16string query,
+                                        const u16string extra_word_characters,
+                                        const size_t max_count,
+                                        const Range range) :
+    AsyncWorker(completion_callback, "TextBuffer.findWordsWithSubsequence"),
+    owner{owner},
+    snapshot{owner->text_buffer.create_snapshot()},
+    query{query},
+    extra_word_characters{extra_word_characters},
+    max_count{max_count},
+    range(range) {
+    owner->outstanding_workers.insert(this);
+  }
+
+  ~FindWordsWithSubsequenceInRangeWorker() override {
+    owner->outstanding_workers.erase(this);
+  }
+
+  void Execute() override {
+    std::shared_lock<std::shared_mutex> lock(snapshot_lock);
+    if (!snapshot) return;
+    result = snapshot->find_words_with_subsequence_in_range(query, extra_word_characters, range);
+  }
+
+  void CancelIfQueued() override {
+    std::unique_lock<std::shared_mutex> lock(snapshot_lock, std::try_to_lock);
+    if (lock.owns_lock()) snapshot.reset();
+  }
+
+  void OnOK() override {
+    Napi::Env env = Env();
+    if (!snapshot) {
+      Callback().Call(env.Global(), {env.Null()});
+      return;
     }
 
-    ~FindWordsWithSubsequenceInRangeWorker() {
-      uv_rwlock_destroy(&snapshot_lock);
+    snapshot.reset();
+    owner->outstanding_workers.erase(this);
+
+    Napi::Array js_matches_array = Napi::Array::New(env);
+
+    size_t positions_buffer_size = 0;
+    for (const auto &subsequence_match : result) {
+      positions_buffer_size += sizeof(uint32_t) + subsequence_match.positions.size() * sizeof(Point);
     }
 
-    void Execute() {
-      uv_rwlock_rdlock(&snapshot_lock);
-      if (!snapshot) {
-        uv_rwlock_rdunlock(&snapshot_lock);
-        return;
-      }
-      result = snapshot->find_words_with_subsequence_in_range(query, extra_word_characters, range);
-      uv_rwlock_rdunlock(&snapshot_lock);
-    }
+    Napi::ArrayBuffer positions_buffer = Napi::ArrayBuffer::New(env, positions_buffer_size);
+    uint32_t *positions_data = reinterpret_cast<uint32_t *>(positions_buffer.Data());
 
-    void CancelIfQueued() {
-      int lock_status = uv_rwlock_trywrlock(&snapshot_lock);
-      if (lock_status == 0) {
-        delete snapshot;
-        snapshot = nullptr;
-        uv_rwlock_wrunlock(&snapshot_lock);
-      }
-    }
-
-    void HandleOKCallback() {
-      if (!snapshot) {
-        Local<Value> argv[] = {Nan::Null()};
-        callback->Call(1, argv, async_resource);
-        return;
-      }
-
-      delete snapshot;
-      auto text_buffer_wrapper = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(Nan::New(buffer));
-      text_buffer_wrapper->outstanding_workers.erase(this);
-
-      Local<Array> js_matches_array = Nan::New<Array>();
-
-      uint32_t positions_buffer_size = 0;
-      for (const auto &subsequence_match : result) {
-        positions_buffer_size += sizeof(uint32_t) + subsequence_match.positions.size() * sizeof(Point);
-      }
-
-      auto positions_buffer = v8::ArrayBuffer::New(v8::Isolate::GetCurrent(), positions_buffer_size);
-      uint32_t *positions_data = reinterpret_cast<uint32_t *>(positions_buffer->Data() /* PATCH(atomium): GetContents() removed from V8 */);
-
-      uint32_t positions_array_index = 0;
-      for (size_t i = 0; i < result.size() && i < max_count; i++) {
-        const SubsequenceMatch &match = result[i];
-        positions_data[positions_array_index++] = match.positions.size();
-        uint32_t bytes_to_copy = match.positions.size() * sizeof(Point);
+    uint32_t positions_array_index = 0;
+    for (size_t i = 0; i < result.size() && i < max_count; i++) {
+      const SubsequenceMatch &match = result[i];
+      positions_data[positions_array_index++] = match.positions.size();
+      uint32_t bytes_to_copy = match.positions.size() * sizeof(Point);
+      if (bytes_to_copy > 0) {
         memcpy(
           positions_data + positions_array_index,
           match.positions.data(),
           bytes_to_copy
         );
-        positions_array_index += bytes_to_copy / sizeof(uint32_t);
-        Nan::Set(js_matches_array, i, SubsequenceMatchWrapper::from_subsequence_match(match));
       }
-
-      auto positions_array = v8::Uint32Array::New(positions_buffer, 0, positions_buffer_size / sizeof(uint32_t));
-      Local<Value> argv[] = {js_matches_array, positions_array};
-      callback->Call(2, argv, async_resource);
+      positions_array_index += bytes_to_copy / sizeof(uint32_t);
+      js_matches_array.Set(
+        static_cast<uint32_t>(i),
+        SubsequenceMatchWrapper::from_subsequence_match(env, match)
+      );
     }
-  };
 
-
-  auto query = string_conversion::string_from_js(info[0]);
-  auto extra_word_characters = string_conversion::string_from_js(info[1]);
-  auto max_count = number_conversion::number_from_js<uint32_t>(info[2]);
-  auto range = RangeWrapper::range_from_js(info[3]);
-  auto callback = new Nan::Callback(info[4].As<Function>());
-
-  if (query && extra_word_characters && max_count && range && callback) {
-    auto js_buffer = info.This();
-    auto text_buffer_wrapper = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(js_buffer);
-
-    auto worker = new FindWordsWithSubsequenceInRangeWorker(
-      js_buffer,
-      callback,
-      *query,
-      *extra_word_characters,
-      *max_count,
-      *range
+    auto positions_array = Napi::Uint32Array::New(
+      env, positions_buffer_size / sizeof(uint32_t), positions_buffer, 0
     );
-
-    text_buffer_wrapper->outstanding_workers.insert(worker);
-    Nan::AsyncQueueWorker(worker);
-  } else {
-    Nan::ThrowError("Invalid arguments");
+    Callback().Call(env.Global(), {js_matches_array, positions_array});
   }
+};
+
+Napi::Value TextBufferWrapper::find_words_with_subsequence_in_range(const Napi::CallbackInfo &info) {
+  u16string query;
+  u16string extra_word_characters;
+  uint32_t max_count;
+  Range range;
+  try {
+    query = string_conversion::string_from_js(info[0]);
+    extra_word_characters = string_conversion::string_from_js(info[1]);
+    max_count = uint32_from_js(info[2]);
+    range = RangeWrapper::range_from_js(info[3]);
+  } catch (const Napi::Error &) {
+    throw Napi::Error::New(info.Env(), "Invalid arguments");
+  }
+  if (!info[4].IsFunction()) throw Napi::Error::New(info.Env(), "Invalid arguments");
+
+  (new FindWordsWithSubsequenceInRangeWorker(
+    info[4].As<Napi::Function>(),
+    state,
+    query,
+    extra_word_characters,
+    max_count,
+    range
+  ))->Queue();
+  return info.Env().Undefined();
 }
 
-void TextBufferWrapper::is_modified(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  info.GetReturnValue().Set(Nan::New<Boolean>(text_buffer.is_modified()));
+Napi::Value TextBufferWrapper::is_modified(const Napi::CallbackInfo &info) {
+  return Napi::Boolean::New(info.Env(), text_buffer.is_modified());
 }
 
 static const int INVALID_ENCODING = -1;
@@ -672,14 +575,162 @@ struct Error {
   const char *syscall;
 };
 
-static Local<Value> error_to_js(Error error, string encoding_name, string file_name) {
-  if (error.number == INVALID_ENCODING) {
-    return Nan::Error(("Invalid encoding name: " + encoding_name).c_str());
-  } else {
-    return node::ErrnoException(
-      v8::Isolate::GetCurrent(), error.number, error.syscall, error.syscall, file_name.c_str()
-    );
+// Mirrors node's errno -> name table for the errors file I/O can produce.
+static const char *errno_name(int number) {
+  switch (number) {
+#define SUPERSTRING_ERRNO(name) case name: return #name;
+#ifdef EPERM
+    SUPERSTRING_ERRNO(EPERM)
+#endif
+#ifdef ENOENT
+    SUPERSTRING_ERRNO(ENOENT)
+#endif
+#ifdef ESRCH
+    SUPERSTRING_ERRNO(ESRCH)
+#endif
+#ifdef EINTR
+    SUPERSTRING_ERRNO(EINTR)
+#endif
+#ifdef EIO
+    SUPERSTRING_ERRNO(EIO)
+#endif
+#ifdef ENXIO
+    SUPERSTRING_ERRNO(ENXIO)
+#endif
+#ifdef E2BIG
+    SUPERSTRING_ERRNO(E2BIG)
+#endif
+#ifdef ENOEXEC
+    SUPERSTRING_ERRNO(ENOEXEC)
+#endif
+#ifdef EBADF
+    SUPERSTRING_ERRNO(EBADF)
+#endif
+#ifdef ECHILD
+    SUPERSTRING_ERRNO(ECHILD)
+#endif
+#ifdef EAGAIN
+    SUPERSTRING_ERRNO(EAGAIN)
+#endif
+#ifdef ENOMEM
+    SUPERSTRING_ERRNO(ENOMEM)
+#endif
+#ifdef EACCES
+    SUPERSTRING_ERRNO(EACCES)
+#endif
+#ifdef EFAULT
+    SUPERSTRING_ERRNO(EFAULT)
+#endif
+#ifdef EBUSY
+    SUPERSTRING_ERRNO(EBUSY)
+#endif
+#ifdef EEXIST
+    SUPERSTRING_ERRNO(EEXIST)
+#endif
+#ifdef EXDEV
+    SUPERSTRING_ERRNO(EXDEV)
+#endif
+#ifdef ENODEV
+    SUPERSTRING_ERRNO(ENODEV)
+#endif
+#ifdef ENOTDIR
+    SUPERSTRING_ERRNO(ENOTDIR)
+#endif
+#ifdef EISDIR
+    SUPERSTRING_ERRNO(EISDIR)
+#endif
+#ifdef EINVAL
+    SUPERSTRING_ERRNO(EINVAL)
+#endif
+#ifdef ENFILE
+    SUPERSTRING_ERRNO(ENFILE)
+#endif
+#ifdef EMFILE
+    SUPERSTRING_ERRNO(EMFILE)
+#endif
+#ifdef ENOTTY
+    SUPERSTRING_ERRNO(ENOTTY)
+#endif
+#ifdef ETXTBSY
+    SUPERSTRING_ERRNO(ETXTBSY)
+#endif
+#ifdef EFBIG
+    SUPERSTRING_ERRNO(EFBIG)
+#endif
+#ifdef ENOSPC
+    SUPERSTRING_ERRNO(ENOSPC)
+#endif
+#ifdef ESPIPE
+    SUPERSTRING_ERRNO(ESPIPE)
+#endif
+#ifdef EROFS
+    SUPERSTRING_ERRNO(EROFS)
+#endif
+#ifdef EMLINK
+    SUPERSTRING_ERRNO(EMLINK)
+#endif
+#ifdef EPIPE
+    SUPERSTRING_ERRNO(EPIPE)
+#endif
+#ifdef EDOM
+    SUPERSTRING_ERRNO(EDOM)
+#endif
+#ifdef ERANGE
+    SUPERSTRING_ERRNO(ERANGE)
+#endif
+#ifdef ENAMETOOLONG
+    SUPERSTRING_ERRNO(ENAMETOOLONG)
+#endif
+#ifdef ENOLCK
+    SUPERSTRING_ERRNO(ENOLCK)
+#endif
+#ifdef ENOSYS
+    SUPERSTRING_ERRNO(ENOSYS)
+#endif
+#ifdef ENOTEMPTY
+    SUPERSTRING_ERRNO(ENOTEMPTY)
+#endif
+#ifdef ELOOP
+    SUPERSTRING_ERRNO(ELOOP)
+#endif
+#ifdef EILSEQ
+    SUPERSTRING_ERRNO(EILSEQ)
+#endif
+#ifdef EOVERFLOW
+    SUPERSTRING_ERRNO(EOVERFLOW)
+#endif
+#ifdef ECANCELED
+    SUPERSTRING_ERRNO(ECANCELED)
+#endif
+#ifdef ENOTSUP
+    SUPERSTRING_ERRNO(ENOTSUP)
+#endif
+#ifdef ESTALE
+    SUPERSTRING_ERRNO(ESTALE)
+#endif
+#ifdef EDQUOT
+    SUPERSTRING_ERRNO(EDQUOT)
+#endif
+#undef SUPERSTRING_ERRNO
+    default: return "UNKNOWN";
   }
+}
+
+// Same shape as the exceptions created by node::ErrnoException:
+// message "CODE, syscall 'path'" plus errno/code/path/syscall properties.
+static Napi::Value error_to_js(Napi::Env env, Error error, const string &encoding_name, const string &file_name) {
+  if (error.number == INVALID_ENCODING) {
+    return Napi::Error::New(env, "Invalid encoding name: " + encoding_name).Value();
+  }
+
+  const char *code = errno_name(error.number);
+  string message = string(code) + ", " + error.syscall + " '" + file_name + "'";
+  Napi::Object result = Napi::Error::New(env, message).Value();
+  result.Set("errno", Napi::Number::New(env, error.number));
+  result.Set("code", Napi::String::New(env, code));
+  result.Set("path", Napi::String::New(env, file_name));
+  result.Set("syscall", Napi::String::New(env, error.syscall));
+  return result;
 }
 
 template <typename Callback>
@@ -704,6 +755,7 @@ static u16string load_file(
   size_t file_size = get_file_size(file);
   if (file_size == static_cast<size_t>(-1)) {
     *error = Error{errno, "stat"};
+    fclose(file);
     return u"";
   }
 
@@ -727,9 +779,8 @@ static u16string load_file(
 }
 
 class Loader {
-  Nan::Callback *progress_callback;
-  Nan::AsyncResource *async_resource;
-  TextBuffer *buffer;
+  std::shared_ptr<TextBufferState> owner;  // keeps `buffer` and the snapshot valid
+  Napi::FunctionReference progress_callback;
   TextBuffer::Snapshot *snapshot;
   string file_name;
   string encoding_name;
@@ -738,37 +789,52 @@ class Loader {
   Patch patch;
   bool force;
   bool compute_patch;
+  bool synchronous;
+  bool progress_failed;
+  std::unique_ptr<Napi::Error> progress_error;
 
  public:
   bool cancelled;
 
-  Loader(Nan::Callback *progress_callback, Nan::AsyncResource *async_resource,
-         TextBuffer *buffer, TextBuffer::Snapshot *snapshot, string &&file_name,
-         string &&encoding_name, bool force, bool compute_patch) :
-    progress_callback{progress_callback},
-    async_resource{async_resource},
-    buffer{buffer},
-    snapshot{snapshot},
-    file_name{move(file_name)},
-    encoding_name{move(encoding_name)},
-    force{force},
-    compute_patch{compute_patch},
-    cancelled{false} {}
+  struct Result {
+    Napi::Value error;
+    Napi::Value value;
+  };
 
-  Loader(Nan::Callback *progress_callback, Nan::AsyncResource *async_resource,
-         TextBuffer *buffer, TextBuffer::Snapshot *snapshot, Text &&text,
-         bool force, bool compute_patch) :
-    progress_callback{progress_callback},
-    buffer{buffer},
+  Loader(std::shared_ptr<TextBufferState> owner, Napi::Function progress_callback,
+         TextBuffer::Snapshot *snapshot, string &&file_name,
+         string &&encoding_name, bool force, bool compute_patch, bool synchronous) :
+    owner{owner},
     snapshot{snapshot},
-    loaded_text{move(text)},
+    file_name{std::move(file_name)},
+    encoding_name{std::move(encoding_name)},
     force{force},
     compute_patch{compute_patch},
-    cancelled{false} {}
+    synchronous{synchronous},
+    progress_failed{false},
+    cancelled{false} {
+    if (!progress_callback.IsEmpty()) this->progress_callback = Napi::Persistent(progress_callback);
+  }
+
+  Loader(std::shared_ptr<TextBufferState> owner, Napi::Function progress_callback,
+         TextBuffer::Snapshot *snapshot, Text &&text,
+         bool force, bool compute_patch) :
+    owner{owner},
+    snapshot{snapshot},
+    loaded_text{std::move(text)},
+    force{force},
+    compute_patch{compute_patch},
+    synchronous{false},
+    progress_failed{false},
+    cancelled{false} {
+    if (!progress_callback.IsEmpty()) this->progress_callback = Napi::Persistent(progress_callback);
+  }
 
   ~Loader() {
-    if (progress_callback) delete progress_callback;
+    delete snapshot;
   }
+
+  bool has_progress_callback() const { return !progress_callback.IsEmpty(); }
 
   template <typename Callback>
   void Execute(const Callback &callback) {
@@ -776,202 +842,246 @@ class Loader {
     if (!error && compute_patch) patch = text_diff(snapshot->base_text(), *loaded_text);
   }
 
-  pair<Local<Value>, Local<Value>> Finish(Nan::AsyncResource* caller_async_resource = nullptr) {
+  // Calls the progress callback. Exceptions it throws are reported as uncaught
+  // exceptions (asynchronous loads), or rethrown once loading ends (synchronous loads).
+  Napi::Value CallProgress(Napi::Env env, std::initializer_list<napi_value> args) {
+    if (progress_failed) return env.Undefined();
+    try {
+      return progress_callback.Call(env.Global(), args);
+    } catch (const Napi::Error &e) {
+      if (synchronous) {
+        progress_failed = true;
+        progress_error.reset(new Napi::Error(e));
+      } else {
+        report_uncaught(env, e);
+      }
+      return Napi::Value();
+    }
+  }
+
+  void RethrowProgressError() {
+    if (progress_error) {
+      std::unique_ptr<Napi::Error> error = std::move(progress_error);
+      throw *error;
+    }
+  }
+
+  Result Finish(Napi::Env env) {
     if (error) {
       delete snapshot;
-      return {error_to_js(*error, encoding_name, file_name), Nan::Undefined()};
+      snapshot = nullptr;
+      return {error_to_js(env, *error, encoding_name, file_name), env.Undefined()};
     }
 
-    if (cancelled || (!force && buffer->is_modified())) {
+    if (cancelled || (!force && owner->text_buffer.is_modified())) {
       delete snapshot;
-      return {Nan::Null(), Nan::Null()};
+      snapshot = nullptr;
+      return {env.Null(), env.Null()};
     }
 
+    TextBuffer *buffer = &owner->text_buffer;
     Patch inverted_changes = buffer->get_inverted_changes(snapshot);
     delete snapshot;
+    snapshot = nullptr;
 
     if (compute_patch && inverted_changes.get_change_count() > 0) {
       inverted_changes.combine(patch);
-      patch = move(inverted_changes);
+      patch = std::move(inverted_changes);
     }
 
     bool has_changed;
-    Local<Value> patch_wrapper;
+    Napi::Value patch_wrapper;
     if (compute_patch) {
       has_changed = !compute_patch || patch.get_change_count() > 0;
-      patch_wrapper = PatchWrapper::from_patch(move(patch));
+      patch_wrapper = PatchWrapper::from_patch(env, std::move(patch));
     } else {
       has_changed = true;
-      patch_wrapper = Nan::Null();
+      patch_wrapper = env.Null();
     }
 
-    if (progress_callback) {
-      Local<Value> argv[] = {Nan::New<Number>(100), patch_wrapper};
-      MaybeLocal<v8::Value> progress_result;
-      Nan::AsyncResource* resource = caller_async_resource ? caller_async_resource : async_resource;
-      if (resource) {
-        progress_result = progress_callback->Call(2, argv, resource);
-      } else {
-        progress_result = Nan::Call(*progress_callback, 2, argv);
-      }
-      if (!progress_result.IsEmpty() && progress_result.ToLocalChecked()->IsFalse()) {
-        return {Nan::Null(), Nan::Null()};
+    if (has_progress_callback()) {
+      Napi::Value progress_result = CallProgress(env, {Napi::Number::New(env, 100), patch_wrapper});
+      if (!progress_result.IsEmpty() && progress_result.IsBoolean() &&
+          !progress_result.As<Napi::Boolean>().Value()) {
+        return {env.Null(), env.Null()};
       }
     }
 
     if (has_changed) {
-      buffer->reset(move(*loaded_text));
+      buffer->reset(std::move(*loaded_text));
     } else {
       buffer->flush_changes();
     }
 
-    return {Nan::Null(), patch_wrapper};
+    return {env.Null(), patch_wrapper};
   }
 
-  void CallProgressCallback(size_t percent_done) {
-    if (!cancelled && progress_callback) {
-      Nan::HandleScope scope;
-      Local<Value> argv[] = {Nan::New<Number>(static_cast<uint32_t>(percent_done))};
-      MaybeLocal<v8::Value> progress_result;
-      if (async_resource) {
-        progress_result = progress_callback->Call(1, argv, async_resource);
-      } else {
-        progress_result = Nan::Call(*progress_callback, 1, argv);
+  void CallProgressCallback(Napi::Env env, size_t percent_done) {
+    if (!cancelled && has_progress_callback()) {
+      Napi::Value progress_result = CallProgress(
+        env, {Napi::Number::New(env, static_cast<uint32_t>(percent_done))}
+      );
+      if (!progress_result.IsEmpty() && progress_result.IsBoolean() &&
+          !progress_result.As<Napi::Boolean>().Value()) {
+        cancelled = true;
       }
-
-      if (!progress_result.IsEmpty() && progress_result.ToLocalChecked()->IsFalse()) cancelled = true;
     }
   }
 };
 
-class LoadWorker : public Nan::AsyncProgressWorkerBase<size_t> {
+// Loads in the thread pool. Progress notifications and the final completion
+// are delivered through one thread-safe function so they reach JS in order.
+class LoadWorker : public Napi::AsyncWorker {
   Loader loader;
+  Napi::ThreadSafeFunction tsfn;
+  bool has_progress;
+  int last_percent;
+
+  struct ProgressItem {
+    LoadWorker *worker;
+    size_t percent;
+  };
+
+  void Complete(Napi::Env env) {
+    Loader::Result results = loader.Finish(env);
+    Callback().Call(env.Global(), {results.error, results.value});
+  }
 
  public:
-  LoadWorker(Nan::Callback *completion_callback, Nan::Callback *progress_callback,
-             TextBuffer *buffer, TextBuffer::Snapshot *snapshot, string &&file_name,
-             string &&encoding_name, bool force, bool compute_patch) :
-    AsyncProgressWorkerBase(completion_callback, "TextBuffer.load"),
-    loader(progress_callback, async_resource, buffer, snapshot, move(file_name), move(encoding_name), force, compute_patch) {}
+  LoadWorker(Napi::Function completion_callback, Napi::Function progress_callback,
+             std::shared_ptr<TextBufferState> owner, TextBuffer::Snapshot *snapshot,
+             string &&file_name, string &&encoding_name, bool force, bool compute_patch) :
+    AsyncWorker(completion_callback, "TextBuffer.load"),
+    loader(owner, progress_callback, snapshot, std::move(file_name), std::move(encoding_name), force, compute_patch, false),
+    has_progress{!progress_callback.IsEmpty()},
+    last_percent{-1} {
+    Init(progress_callback);
+  }
 
-  LoadWorker(Nan::Callback *completion_callback, Nan::Callback *progress_callback,
-             TextBuffer *buffer, TextBuffer::Snapshot *snapshot, Text &&text,
-             bool force, bool compute_patch) :
-    AsyncProgressWorkerBase(completion_callback, "TextBuffer.load"),
-    loader(progress_callback, async_resource, buffer, snapshot, move(text), force, compute_patch) {}
+  LoadWorker(Napi::Function completion_callback, Napi::Function progress_callback,
+             std::shared_ptr<TextBufferState> owner, TextBuffer::Snapshot *snapshot,
+             Text &&text, bool force, bool compute_patch) :
+    AsyncWorker(completion_callback, "TextBuffer.load"),
+    loader(owner, progress_callback, snapshot, std::move(text), force, compute_patch),
+    has_progress{!progress_callback.IsEmpty()},
+    last_percent{-1} {
+    Init(progress_callback);
+  }
 
-  void Execute(const Nan::AsyncProgressWorkerBase<size_t>::ExecutionProgress &progress) {
-    loader.Execute([&progress](size_t percent_done) {
-      progress.Send(&percent_done, 1);
+  void Execute() override {
+    loader.Execute([this](size_t percent_done) {
+      if (has_progress && static_cast<int>(percent_done) != last_percent) {
+        last_percent = static_cast<int>(percent_done);
+        tsfn.NonBlockingCall(new ProgressItem{this, percent_done}, [](Napi::Env env, Napi::Function, ProgressItem *item) {
+          std::unique_ptr<ProgressItem> guard(item);
+          if (env != nullptr) item->worker->loader.CallProgressCallback(env, item->percent);
+        });
+      }
     });
   }
 
-  void HandleProgressCallback(const size_t *percent_done, size_t count) {
-    if (percent_done) loader.CallProgressCallback(*percent_done);
+  void OnOK() override {
+    if (!has_progress) {
+      Complete(Env());
+      return;
+    }
+
+    // Queue the completion behind any pending progress notifications.
+    napi_status status = tsfn.NonBlockingCall(this, [](Napi::Env env, Napi::Function, LoadWorker *worker) {
+      std::unique_ptr<LoadWorker> guard(worker);
+      if (env != nullptr) worker->Complete(env);
+    });
+    tsfn.Release();
+    if (status != napi_ok) Complete(Env());
   }
 
-  void HandleOKCallback() {
-    auto results = loader.Finish(async_resource);
-    Local<Value> argv[] = {results.first, results.second};
-    callback->Call(2, argv, async_resource);
+  void OnError(const Napi::Error &error) override {
+    if (has_progress) tsfn.Release();
+    Napi::AsyncWorker::OnError(error);
+  }
+
+ private:
+  void Init(Napi::Function progress_callback) {
+    if (has_progress) {
+      tsfn = Napi::ThreadSafeFunction::New(Env(), progress_callback, "TextBuffer.load.progress", 0, 1);
+      // The completion is routed through the tsfn, which also deletes the worker.
+      SuppressDestruct();
+    }
   }
 };
 
-void TextBufferWrapper::load_sync(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
+Napi::Value TextBufferWrapper::load_sync(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
 
-  if (text_buffer.is_modified()) {
-    info.GetReturnValue().Set(Nan::Null());
-    return;
-  }
+  if (text_buffer.is_modified()) return env.Null();
 
-  Local<String> js_file_path;
-  if (!Nan::To<String>(info[0]).ToLocal(&js_file_path)) return;
-  string file_path = *Nan::Utf8String(js_file_path);
+  string file_path = info[0].ToString().Utf8Value();
+  string encoding_name = info[1].ToString().Utf8Value();
 
-  Local<String> js_encoding_name;
-  if (!Nan::To<String>(info[1]).ToLocal(&js_encoding_name)) return;
-  string encoding_name = *Nan::Utf8String(js_encoding_name);
-
-  Nan::Callback *progress_callback = nullptr;
-  if (info[2]->IsFunction()) {
-    progress_callback = new Nan::Callback(info[2].As<Function>());
-  }
-
-  Nan::HandleScope scope;
+  Napi::Function progress_callback;
+  if (info[2].IsFunction()) progress_callback = info[2].As<Napi::Function>();
 
   Loader worker(
+    state,
     progress_callback,
-    nullptr,
-    &text_buffer,
     text_buffer.create_snapshot(),
-    move(file_path),
-    move(encoding_name),
+    std::move(file_path),
+    std::move(encoding_name),
     false,
+    true,
     true
   );
 
-  worker.Execute([&worker](size_t percent_done) {
-    worker.CallProgressCallback(percent_done);
+  worker.Execute([&worker, env](size_t percent_done) {
+    worker.CallProgressCallback(env, percent_done);
   });
 
-  auto results = worker.Finish();
-  if (results.first->IsNull()) {
-    info.GetReturnValue().Set(results.second);
+  Loader::Result results = worker.Finish(env);
+  worker.RethrowProgressError();
+  if (results.error.IsNull()) {
+    return results.value;
   } else {
-    Nan::ThrowError(results.first);
+    throw Napi::Error(env, results.error);
   }
 }
 
-void TextBufferWrapper::load(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
+Napi::Value TextBufferWrapper::load(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
 
-  bool force = false;
-  if (info[2]->IsTrue()) force = true;
+  bool force = info[2].IsBoolean() && info[2].As<Napi::Boolean>().Value();
+  bool compute_patch = !(info[3].IsBoolean() && !info[3].As<Napi::Boolean>().Value());
 
-  bool compute_patch = true;
-  if (info[3]->IsFalse()) compute_patch = false;
+  Napi::Function completion_callback = callback_from_js(info[0]);
 
   if (!force && text_buffer.is_modified()) {
-    Local<Value> argv[] = {Nan::Null(), Nan::Null()};
-    auto callback = info[0].As<Function>();
-    Nan::Call(callback, Nan::GetCurrentContext()->Global() /* PATCH(atomium): Function::CreationContext() removed from V8 */, 2, argv);
-    return;
+    completion_callback.Call(env.Global(), {env.Null(), env.Null()});
+    return env.Undefined();
   }
 
-  Nan::Callback *completion_callback = new Nan::Callback(info[0].As<Function>());
-
-  Nan::Callback *progress_callback = nullptr;
-  if (info[1]->IsFunction()) {
-    progress_callback = new Nan::Callback(info[1].As<Function>());
-  }
+  Napi::Function progress_callback;
+  if (info[1].IsFunction()) progress_callback = info[1].As<Napi::Function>();
 
   LoadWorker *worker;
-  if (info[4]->IsString()) {
-    Local<String> js_file_path;
-    if (!Nan::To<String>(info[4]).ToLocal(&js_file_path)) return;
-    string file_path = *Nan::Utf8String(js_file_path);
-
-    Local<String> js_encoding_name;
-    if (!Nan::To<String>(info[5]).ToLocal(&js_encoding_name)) return;
-    string encoding_name = *Nan::Utf8String(info[5].As<String>());
+  if (info[4].IsString()) {
+    string file_path = info[4].ToString().Utf8Value();
+    string encoding_name = info[5].ToString().Utf8Value();
 
     worker = new LoadWorker(
       completion_callback,
       progress_callback,
-      &text_buffer,
+      state,
       text_buffer.create_snapshot(),
-      move(file_path),
-      move(encoding_name),
+      std::move(file_path),
+      std::move(encoding_name),
       force,
       compute_patch
     );
   } else {
-    auto text_writer = Nan::ObjectWrap::Unwrap<TextWriter>(Nan::To<Object>(info[4]).ToLocalChecked());
+    TextWriter *text_writer = TextWriter::from_js(info[4]);
     worker = new LoadWorker(
       completion_callback,
       progress_callback,
-      &text_buffer,
+      state,
       text_buffer.create_snapshot(),
       text_writer->get_text(),
       force,
@@ -979,85 +1089,82 @@ void TextBufferWrapper::load(const Nan::FunctionCallbackInfo<Value> &info) {
     );
   }
 
-  Nan::AsyncQueueWorker(worker);
+  worker->Queue();
+  return env.Undefined();
 }
 
-class BaseTextComparisonWorker : public Nan::AsyncWorker {
-  TextBuffer::Snapshot *snapshot;
+class BaseTextComparisonWorker : public Napi::AsyncWorker {
+  std::shared_ptr<TextBufferState> owner;
+  std::unique_ptr<TextBuffer::Snapshot> snapshot;
   string file_name;
   string encoding_name;
   optional<Error> error;
   bool result;
 
  public:
-  BaseTextComparisonWorker(Nan::Callback *completion_callback, TextBuffer::Snapshot *snapshot,
-                       string &&file_name, string &&encoding_name) :
+  BaseTextComparisonWorker(Napi::Function completion_callback, std::shared_ptr<TextBufferState> owner,
+                           string &&file_name, string &&encoding_name) :
     AsyncWorker(completion_callback, "TextBuffer.baseTextMatchesFile"),
-    snapshot{snapshot},
-    file_name{move(file_name)},
-    encoding_name{move(encoding_name)},
+    owner{owner},
+    snapshot{owner->text_buffer.create_snapshot()},
+    file_name{std::move(file_name)},
+    encoding_name{std::move(encoding_name)},
     result{false} {}
 
-  void Execute() {
+  void Execute() override {
     u16string file_contents = load_file(file_name, encoding_name, &error, [](size_t progress) {});
-    result = std::equal(file_contents.begin(), file_contents.end(), snapshot->base_text().begin());
+    const Text &base_text = snapshot->base_text();
+    result = file_contents.size() == base_text.content.size() &&
+      std::equal(file_contents.begin(), file_contents.end(), base_text.begin());
   }
 
-  void HandleOKCallback() {
-    delete snapshot;
+  void OnOK() override {
+    Napi::Env env = Env();
+    snapshot.reset();
     if (error) {
-      Local<Value> argv[] = {error_to_js(*error, encoding_name, file_name)};
-      callback->Call(1, argv, async_resource);
+      Callback().Call(env.Global(), {error_to_js(env, *error, encoding_name, file_name)});
     } else {
-      Local<Value> argv[] = {Nan::Null(), Nan::New<Boolean>(result)};
-      callback->Call(2, argv, async_resource);
+      Callback().Call(env.Global(), {env.Null(), Napi::Boolean::New(env, result)});
     }
   }
 };
 
-void TextBufferWrapper::base_text_matches_file(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
+Napi::Value TextBufferWrapper::base_text_matches_file(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  Napi::Function callback = callback_from_js(info[0]);
 
-  if (info[1]->IsString()) {
-    Nan::Callback *completion_callback = new Nan::Callback(info[0].As<Function>());
-    Local<String> js_file_path;
-    if (!Nan::To<String>(info[1]).ToLocal(&js_file_path)) return;
-    string file_path = *Nan::Utf8String(js_file_path);
+  if (info[1].IsString()) {
+    string file_path = info[1].ToString().Utf8Value();
+    string encoding_name = info[2].ToString().Utf8Value();
 
-    Local<String> js_encoding_name;
-    if (!Nan::To<String>(info[2]).ToLocal(&js_encoding_name)) return;
-    string encoding_name = *Nan::Utf8String(info[2].As<String>());
-
-    Nan::AsyncQueueWorker(new BaseTextComparisonWorker(
-      completion_callback,
-      text_buffer.create_snapshot(),
-      move(file_path),
-      move(encoding_name)
-    ));
+    (new BaseTextComparisonWorker(callback, state, std::move(file_path), std::move(encoding_name)))->Queue();
   } else {
-    auto file_contents = Nan::ObjectWrap::Unwrap<TextWriter>(Nan::To<Object>(info[1]).ToLocalChecked())->get_text();
-    bool result = std::equal(file_contents.begin(), file_contents.end(), text_buffer.base_text().begin());
-    Local<Value> argv[] = {Nan::Null(), Nan::New<Boolean>(result)};
-    auto callback = info[0].As<Function>();
-    Nan::Call(callback, Nan::GetCurrentContext()->Global() /* PATCH(atomium): Function::CreationContext() removed from V8 */, 2, argv);
+    u16string file_contents = TextWriter::from_js(info[1])->get_text();
+    const Text &base_text = text_buffer.base_text();
+    bool result = file_contents.size() == base_text.content.size() &&
+      std::equal(file_contents.begin(), file_contents.end(), base_text.begin());
+    callback.Call(env.Global(), {env.Null(), Napi::Boolean::New(env, result)});
   }
+  return env.Undefined();
 }
 
-class SaveWorker : public Nan::AsyncWorker {
-  TextBuffer::Snapshot *snapshot;
+class SaveWorker : public Napi::AsyncWorker {
+  std::shared_ptr<TextBufferState> owner;
+  std::unique_ptr<TextBuffer::Snapshot> snapshot;
   string file_name;
   string encoding_name;
   optional<Error> error;
 
  public:
-  SaveWorker(Nan::Callback *completion_callback, TextBuffer::Snapshot *snapshot,
+  SaveWorker(Napi::Function completion_callback, std::shared_ptr<TextBufferState> owner,
              string &&file_name, string &&encoding_name) :
     AsyncWorker(completion_callback, "TextBuffer.save"),
-    snapshot{snapshot},
+    owner{owner},
+    snapshot{owner->text_buffer.create_snapshot()},
     file_name{file_name},
     encoding_name(encoding_name) {}
 
-  void Execute() {
+  void Execute() override {
     auto conversion = transcoding_to(encoding_name.c_str());
     if (!conversion) {
       error = Error{INVALID_ENCODING, nullptr};
@@ -1088,104 +1195,75 @@ class SaveWorker : public Nan::AsyncWorker {
     fclose(file);
   }
 
-  Local<Value> Finish() {
+  void OnOK() override {
+    Napi::Env env = Env();
+    Napi::Value argument;
     if (error) {
-      delete snapshot;
-      return error_to_js(*error, encoding_name, file_name);
+      argument = error_to_js(env, *error, encoding_name, file_name);
     } else {
       snapshot->flush_preceding_changes();
-      delete snapshot;
-      return Nan::Null();
+      argument = env.Null();
     }
-  }
-
-  void HandleOKCallback() {
-    Local<Value> argv[] = {Finish()};
-    callback->Call(1, argv, async_resource);
+    snapshot.reset();
+    Callback().Call(env.Global(), {argument});
   }
 };
 
-void TextBufferWrapper::save(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
+Napi::Value TextBufferWrapper::save(const Napi::CallbackInfo &info) {
+  string file_path = info[0].ToString().Utf8Value();
+  string encoding_name = info[1].ToString().Utf8Value();
+  Napi::Function completion_callback = callback_from_js(info[2]);
 
-  Local<String> js_file_path;
-  if (!Nan::To<String>(info[0]).ToLocal(&js_file_path)) return;
-  string file_path = *Nan::Utf8String(js_file_path);
-
-  Local<String> js_encoding_name;
-  if (!Nan::To<String>(info[1]).ToLocal(&js_encoding_name)) return;
-  string encoding_name = *Nan::Utf8String(info[1].As<String>());
-
-  Nan::Callback *completion_callback = new Nan::Callback(info[2].As<Function>());
-  Nan::AsyncQueueWorker(new SaveWorker(
-    completion_callback,
-    text_buffer.create_snapshot(),
-    move(file_path),
-    move(encoding_name)
-  ));
+  (new SaveWorker(completion_callback, state, std::move(file_path), std::move(encoding_name)))->Queue();
+  return info.Env().Undefined();
 }
 
-void TextBufferWrapper::serialize_changes(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-
-  static vector<uint8_t> output;
-  output.clear();
+Napi::Value TextBufferWrapper::serialize_changes(const Napi::CallbackInfo &info) {
+  vector<uint8_t> output;
   Serializer serializer(output);
   text_buffer.serialize_changes(serializer);
-  Local<Object> result;
-  if (Nan::CopyBuffer(reinterpret_cast<char *>(output.data()), output.size()).ToLocal(&result)) {
-    info.GetReturnValue().Set(result);
-  }
+  return Napi::Buffer<uint8_t>::Copy(info.Env(), output.data(), output.size());
 }
 
-void TextBufferWrapper::deserialize_changes(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  if (info[0]->IsUint8Array()) {
-    auto *data = node::Buffer::Data(info[0]);
-    static vector<uint8_t> input;
-    input.assign(data, data + node::Buffer::Length(info[0]));
+Napi::Value TextBufferWrapper::deserialize_changes(const Napi::CallbackInfo &info) {
+  if (is_uint8_array(info[0])) {
+    auto array = info[0].As<Napi::Uint8Array>();
+    const uint8_t *data = array.Data();
+    vector<uint8_t> input(data, data + array.ByteLength());
     Deserializer deserializer(input);
     text_buffer.deserialize_changes(deserializer);
   }
+  return info.Env().Undefined();
 }
 
-void TextBufferWrapper::reset(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  auto text = string_conversion::string_from_js(info[0]);
-  if (text) {
-    text_buffer.reset(move(*text));
-  }
+void TextBufferWrapper::reset(const Napi::CallbackInfo &info) {
+  text_buffer.reset(string_conversion::string_from_js(info[0]));
 }
 
-void TextBufferWrapper::base_text_digest(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
+Napi::Value TextBufferWrapper::base_text_digest(const Napi::CallbackInfo &info) {
   std::stringstream stream;
   stream <<
     std::setfill('0') <<
     std::setw(2 * sizeof(size_t)) <<
     std::hex <<
     text_buffer.base_text().digest();
-  Local<String> result;
-  if (Nan::New(stream.str()).ToLocal(&result)) {
-    info.GetReturnValue().Set(result);
-  }
+  return Napi::String::New(info.Env(), stream.str());
 }
 
-void TextBufferWrapper::get_snapshot(const Nan::FunctionCallbackInfo<Value> &info) {
-  Nan::HandleScope scope;
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  auto snapshot = text_buffer.create_snapshot();
-  info.GetReturnValue().Set(TextBufferSnapshotWrapper::new_instance(info.This(), reinterpret_cast<void *>(snapshot)));
+Napi::Value TextBufferWrapper::get_snapshot(const Napi::CallbackInfo &info) {
+  return TextBufferSnapshotWrapper::new_instance(info.Env(), state, text_buffer.create_snapshot());
 }
 
-void TextBufferWrapper::dot_graph(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto &text_buffer = Nan::ObjectWrap::Unwrap<TextBufferWrapper>(info.This())->text_buffer;
-  info.GetReturnValue().Set(Nan::New<String>(text_buffer.get_dot_graph()).ToLocalChecked());
+Napi::Value TextBufferWrapper::dot_graph(const Napi::CallbackInfo &info) {
+  return Napi::String::New(info.Env(), text_buffer.get_dot_graph());
 }
 
 void TextBufferWrapper::cancel_queued_workers() {
-  for (auto worker : outstanding_workers) {
+  // Cancelling doesn't remove entries from the set while we iterate; a
+  // worker's destructor only erases itself later, so iterate over a copy.
+  auto workers = state->outstanding_workers;
+  for (auto worker : workers) {
     worker->CancelIfQueued();
   }
-  outstanding_workers.clear();
+  state->outstanding_workers.clear();
 }

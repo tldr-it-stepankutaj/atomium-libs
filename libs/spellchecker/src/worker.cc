@@ -1,17 +1,31 @@
 #include "worker.h"
 
-#include "nan.h"
+#include <napi.h>
 #include "spellchecker.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 #include <utility>
 
+Napi::Array MisspelledRangesToArray(Napi::Env env, const std::vector<MisspelledRange>& ranges) {
+  Napi::Array result = Napi::Array::New(env);
+  for (size_t index = 0; index < ranges.size(); ++index) {
+    Napi::Object misspelled_range = Napi::Object::New(env);
+    misspelled_range.Set("start", Napi::Number::New(env, static_cast<uint32_t>(ranges[index].start)));
+    misspelled_range.Set("end", Napi::Number::New(env, static_cast<uint32_t>(ranges[index].end)));
+    result.Set(static_cast<uint32_t>(index), misspelled_range);
+  }
+  return result;
+}
+
 CheckSpellingWorker::CheckSpellingWorker(
   std::vector<uint16_t>&& corpus,
   SpellcheckerImplementation* impl,
-  Nan::Callback* callback
-) : AsyncWorker(callback), corpus(std::move(corpus)), impl(impl)
+  Napi::Object owner,
+  Napi::Function callback
+) : Napi::AsyncWorker(callback), corpus(std::move(corpus)), impl(impl),
+    owner(Napi::Persistent(owner))
 {
   // No-op
 }
@@ -22,26 +36,16 @@ CheckSpellingWorker::~CheckSpellingWorker()
 }
 
 void CheckSpellingWorker::Execute() {
-  std::unique_ptr<SpellcheckerThreadView> view = impl->CreateThreadView();
-  misspelled_ranges = view->CheckSpelling(corpus.data(), corpus.size());
+  try {
+    std::unique_ptr<SpellcheckerThreadView> view = impl->CreateThreadView();
+    misspelled_ranges = view->CheckSpelling(corpus.data(), corpus.size());
+  } catch (const std::exception& e) {
+    SetError(e.what());
+  }
 }
 
-void CheckSpellingWorker::HandleOKCallback() {
-  Nan::HandleScope scope;
-
-  v8::Local<v8::Context> context = Nan::GetCurrentContext();
-  Local<Array> result = Nan::New<Array>();
-  for (auto iter = misspelled_ranges.begin(); iter != misspelled_ranges.end(); ++iter) {
-    size_t index = iter - misspelled_ranges.begin();
-    uint32_t start = iter->start, end = iter->end;
-
-    Local<Object> misspelled_range = Nan::New<Object>();
-    misspelled_range->Set(context, Nan::New("start").ToLocalChecked(), Nan::New<Integer>(start));
-    misspelled_range->Set(context, Nan::New("end").ToLocalChecked(), Nan::New<Integer>(end));
-    result->Set(context, index, misspelled_range);
-  }
-
-  Local<Value> argv[] = { Nan::Null(), result };
-  // atomium: Callback::Call without async_resource is deprecated/removed in nan.
-  Nan::Call(*callback, 2, argv);
+void CheckSpellingWorker::OnOK() {
+  Napi::Env env = Env();
+  Napi::HandleScope scope(env);
+  Callback().Call({env.Null(), MisspelledRangesToArray(env, misspelled_ranges)});
 }

@@ -27,20 +27,33 @@
     "dvcs",
     "vcs"
   ],
-  "main": "./src/git.js",
+  "main": "./lib/git.js",
   "devDependencies": {
-    "jasmine-focused": "^1.0.4",
-    "standard": "^10.0.3",
-    "temp": "~0.9.4",
-    "underscore": "1.13.8",
-    "wrench": "~1.4.4"
+    "node-gyp": "^13.0.0",
+    "prebuildify": "^6.0.1",
+    "typescript": "^6.0.3"
   },
   "dependencies": {
     "fs-plus": "^3.0.0",
-    "nan": "^2.30.0"
+    "node-addon-api": "^8.5.0",
+    "node-gyp-build": "^4.8.4"
   },
   "scripts": {
-    "lint": "standard src spec",
-    "test": "jasmine-focused --captureExceptions spec"
+    "build": "prebuildify --napi --strip",
+    "build:dev": "node-gyp rebuild",
+    "test": "node --test test/",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "types": "lib/git.d.ts",
+  "gypfile": false,
+  "files": [
+    "binding.gyp",
+    "lib",
+    "src",
+    "deps",
+    "prebuilds"
+  ],
+  "engines": {
+    "node": ">=18"
   }
 }

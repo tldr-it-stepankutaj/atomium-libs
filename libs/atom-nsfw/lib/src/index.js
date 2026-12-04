@@ -1,6 +1,6 @@
 'use strict';
 
-var _require = require('../../build/Release/nsfw.node'),
+var _require = require('node-gyp-build')(require('path').join(__dirname, '..', '..')),
     NSFW = _require.NSFW;
 
 var fse = require('fs-extra');

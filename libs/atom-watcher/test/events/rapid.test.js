@@ -1,3 +1,4 @@
+require('../global')
 const fs = require('fs-extra')
 
 const { Fixture } = require('../helper')
@@ -16,8 +17,8 @@ const { EventMatcher } = require('../matcher');
       await matcher.watch([], { poll })
     })
 
-    afterEach(async function () {
-      await fixture.after(this.currentTest)
+    afterEach(async function (t) {
+      await fixture.after(t)
     })
 
     // The polling thread will never be able to distinguish rapid events
@@ -31,6 +32,9 @@ const { EventMatcher } = require('../matcher');
         await until('file creation event arrives', matcher.allEvents(
           { action: 'created', kind: 'file', path: deletedPath }
         ))
+
+        // Let FSEvents flush the creation so it is not coalesced with the burst below
+        await new Promise(resolve => setTimeout(resolve, 1500))
 
         await fs.unlink(deletedPath)
         await fs.writeFile(recreatedPath, 'initial contents\n')

@@ -1,3 +1,4 @@
+require('../global')
 const fs = require('fs-extra')
 
 const { Fixture } = require('../helper')
@@ -12,8 +13,8 @@ describe('paths with extended utf8 characters', function () {
     await fixture.log()
   })
 
-  afterEach(async function () {
-    await fixture.after(this.currentTest)
+  afterEach(async function (t) {
+    await fixture.after(t)
   })
 
   it('creates watches and reports event paths', async function () {

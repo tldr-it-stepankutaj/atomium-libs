@@ -1,13 +1,5 @@
-let binding;
-try {
-  binding = require('./build/Release/tree_sitter_runtime_binding');
-} catch (e) {
-  try {
-    binding = require('./build/Debug/tree_sitter_runtime_binding');
-  } catch (_) {
-    throw e;
-  }
-}
+const path = require('path');
+const binding = require('node-gyp-build')(path.join(__dirname));
 
 const util = require('util')
 const {Query, Parser, NodeMethods, Tree, TreeCursor} = binding;
@@ -299,12 +291,13 @@ Parser.prototype.parseTextBuffer = function(
   let tree
   let resolveTreePromise
   const treePromise = new Promise(resolve => { resolveTreePromise = resolve })
-  const snapshot = buffer.getSnapshot();
+  // The N-API binding cannot read the native snapshot of a (nan based)
+  // superstring TextBuffer, so the text is handed over as a string that the
+  // binding copies. It is an immutable snapshot just like `getSnapshot()`.
   parseTextBuffer.call(
     this,
     result => {
       tree = result
-      snapshot.destroy();
       if (tree) {
         tree.input = buffer
         tree.getText = getTextFromTextBuffer
@@ -312,7 +305,7 @@ Parser.prototype.parseTextBuffer = function(
       }
       resolveTreePromise(tree);
     },
-    snapshot,
+    buffer.getText(),
     oldTree,
     includedRanges,
     syncTimeoutMicros
@@ -325,14 +318,12 @@ Parser.prototype.parseTextBuffer = function(
 };
 
 Parser.prototype.parseTextBufferSync = function(buffer, oldTree, {includedRanges}={}) {
-  const snapshot = buffer.getSnapshot();
-  const tree = parseTextBufferSync.call(this, snapshot, oldTree, includedRanges);
+  const tree = parseTextBufferSync.call(this, buffer.getText(), oldTree, includedRanges);
   if (tree) {
     tree.input = buffer;
     tree.getText = getTextFromTextBuffer;
     tree.language = this.getLanguage()
   }
-  snapshot.destroy();
   return tree;
 };
 
@@ -609,6 +600,55 @@ function getTextFromFunction ({startIndex, endIndex}) {
 function getTextFromTextBuffer ({startPosition, endPosition}) {
   return this.input.getTextInRange({start: startPosition, end: endPosition});
 }
+
+/*
+ * Legacy (nan) grammars
+ *
+ * Grammars built with nan keep their TSLanguage* in a V8 internal field, which
+ * N-API cannot read. Grammars built with node-addon-api expose
+ * `{name, language: <tagged external>}` and are understood natively. For nan
+ * grammars the binding asks this resolver: it finds the grammar's `.node` file
+ * in the require cache (the grammar object is that module's `exports`) and the
+ * native side looks up the grammar's exported `tree_sitter_<name>` function in
+ * the already loaded library (dlsym / GetProcAddress).
+ */
+const legacyLanguages = new WeakMap();
+
+function findGrammarBinary(language) {
+  for (const key of Object.keys(require.cache)) {
+    const mod = require.cache[key];
+    if (!mod || !mod.filename || !mod.filename.endsWith('.node')) continue;
+    if (mod.exports === language) return {filename: mod.filename, name: language.name};
+    if (mod.exports && typeof mod.exports === 'object') {
+      for (const name of Object.keys(mod.exports)) {
+        if (mod.exports[name] === language) return {filename: mod.filename, name};
+      }
+    }
+  }
+  return null;
+}
+
+binding._setLanguageResolver(language => {
+  if (language === null || typeof language !== 'object') return null;
+  let external = legacyLanguages.get(language);
+  if (external) return external;
+
+  const binary = findGrammarBinary(language);
+  if (!binary) return null;
+
+  const names = [];
+  if (typeof binary.name === 'string') names.push(binary.name);
+  const match = /tree_sitter_(.+)_binding\.node$/.exec(binary.filename.replace(/\\/g, '/'));
+  if (match) names.push(match[1]);
+  const symbols = [];
+  for (const name of names) {
+    symbols.push('tree_sitter_' + name, 'tree_sitter_' + name.replace(/-/g, '_'));
+  }
+
+  external = binding._languageFromLibrary(binary.filename, symbols);
+  if (external) legacyLanguages.set(language, external);
+  return external;
+});
 
 const {pointTransferArray} = binding;
 

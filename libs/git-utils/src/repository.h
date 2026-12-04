@@ -22,46 +22,47 @@
 #ifndef SRC_REPOSITORY_H_
 #define SRC_REPOSITORY_H_
 
+#include <napi.h>
+
 #include <string>
 #include <vector>
 
 #include "git2.h"
-#include "nan.h"
-using namespace v8;  // NOLINT
 
-class Repository : public Nan::ObjectWrap {
+class Repository : public Napi::ObjectWrap<Repository> {
  public:
-  static void Init(Local<Object> target);
+  static void Init(Napi::Env env, Napi::Object exports);
+  explicit Repository(const Napi::CallbackInfo& info);
+  ~Repository();
 
  private:
-  static NAN_METHOD(New);
-  static NAN_METHOD(GetPath);
-  static NAN_METHOD(GetWorkingDirectory);
-  static NAN_METHOD(GetSubmodulePaths);
-  static NAN_METHOD(Exists);
-  static NAN_METHOD(GetHead);
-  static NAN_METHOD(GetHeadAsync);
-  static NAN_METHOD(RefreshIndex);
-  static NAN_METHOD(IsIgnored);
-  static NAN_METHOD(IsSubmodule);
-  static NAN_METHOD(GetConfigValue);
-  static NAN_METHOD(SetConfigValue);
-  static NAN_METHOD(GetStatus);
-  static NAN_METHOD(GetStatusAsync);
-  static NAN_METHOD(GetStatusForPath);
-  static NAN_METHOD(CheckoutHead);
-  static NAN_METHOD(GetReferenceTarget);
-  static NAN_METHOD(GetDiffStats);
-  static NAN_METHOD(GetIndexBlob);
-  static NAN_METHOD(GetHeadBlob);
-  static NAN_METHOD(CompareCommits);
-  static NAN_METHOD(CompareCommitsAsync);
-  static NAN_METHOD(Release);
-  static NAN_METHOD(GetLineDiffs);
-  static NAN_METHOD(GetLineDiffDetails);
-  static NAN_METHOD(GetReferences);
-  static NAN_METHOD(CheckoutReference);
-  static NAN_METHOD(Add);
+  Napi::Value GetPath(const Napi::CallbackInfo& info);
+  Napi::Value GetWorkingDirectory(const Napi::CallbackInfo& info);
+  Napi::Value GetSubmodulePaths(const Napi::CallbackInfo& info);
+  Napi::Value Exists(const Napi::CallbackInfo& info);
+  Napi::Value GetHead(const Napi::CallbackInfo& info);
+  Napi::Value GetHeadAsync(const Napi::CallbackInfo& info);
+  Napi::Value RefreshIndex(const Napi::CallbackInfo& info);
+  Napi::Value IsIgnored(const Napi::CallbackInfo& info);
+  Napi::Value IsSubmodule(const Napi::CallbackInfo& info);
+  Napi::Value GetConfigValue(const Napi::CallbackInfo& info);
+  Napi::Value SetConfigValue(const Napi::CallbackInfo& info);
+  Napi::Value GetStatus(const Napi::CallbackInfo& info);
+  Napi::Value GetStatusAsync(const Napi::CallbackInfo& info);
+  Napi::Value GetStatusForPath(const Napi::CallbackInfo& info);
+  Napi::Value CheckoutHead(const Napi::CallbackInfo& info);
+  Napi::Value GetReferenceTarget(const Napi::CallbackInfo& info);
+  Napi::Value GetDiffStats(const Napi::CallbackInfo& info);
+  Napi::Value GetIndexBlob(const Napi::CallbackInfo& info);
+  Napi::Value GetHeadBlob(const Napi::CallbackInfo& info);
+  Napi::Value CompareCommits(const Napi::CallbackInfo& info);
+  Napi::Value CompareCommitsAsync(const Napi::CallbackInfo& info);
+  Napi::Value Release(const Napi::CallbackInfo& info);
+  Napi::Value GetLineDiffs(const Napi::CallbackInfo& info);
+  Napi::Value GetLineDiffDetails(const Napi::CallbackInfo& info);
+  Napi::Value GetReferences(const Napi::CallbackInfo& info);
+  Napi::Value CheckoutReference(const Napi::CallbackInfo& info);
+  Napi::Value Add(const Napi::CallbackInfo& info);
 
   static int DiffHunkCallback(const git_diff_delta *delta,
                               const git_diff_hunk *hunk,
@@ -73,22 +74,16 @@ class Repository : public Nan::ObjectWrap {
   static int SubmoduleCallback(git_submodule *submodule, const char *name,
                                void *payload);
 
-  static Local<Value> ConvertStringVectorToV8Array(
-      const std::vector<std::string>& vector);
+  static Napi::Value ConvertStringVectorToArray(
+      Napi::Env env, const std::vector<std::string>& vector);
 
-  static git_repository* GetRepository(Nan::NAN_METHOD_ARGS_TYPE args);
-  static git_repository* GetAsyncRepository(Nan::NAN_METHOD_ARGS_TYPE args);
-
-  static int GetBlob(Nan::NAN_METHOD_ARGS_TYPE args,
-                      git_repository* repo, git_blob*& blob);
+  static int GetBlob(const Napi::CallbackInfo& info,
+                     git_repository* repo, git_blob*& blob);
 
   static git_diff_options CreateDefaultGitDiffOptions();
 
-  explicit Repository(Local<String> path, Local<Boolean> search);
-  ~Repository();
-
-  git_repository* repository;
-  git_repository* async_repository;
+  git_repository* repository = NULL;
+  git_repository* async_repository = NULL;
 };
 
 #endif  // SRC_REPOSITORY_H_

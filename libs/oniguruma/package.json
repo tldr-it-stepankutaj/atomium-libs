@@ -3,12 +3,6 @@
   "name": "oniguruma",
   "description": "oniguruma regular expression library",
   "version": "1.0.0",
-  "licenses": [
-    {
-      "type": "MIT",
-      "url": "http://github.com/atom/node-oniguruma/raw/master/LICENSE.md"
-    }
-  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/atom/node-oniguruma.git"
@@ -25,14 +19,30 @@
     "async"
   ],
   "devDependencies": {
-    "async": "~2.6.2",
-    "jasmine-focused": "~1.0.7"
+    "node-gyp": "^13.0.0",
+    "prebuildify": "^6.0.1",
+    "typescript": "^6.0.3"
   },
   "dependencies": {
-    "nan": "^2.14.0"
+    "node-addon-api": "^8.5.0",
+    "node-gyp-build": "^4.8.4"
   },
   "scripts": {
-    "test": "jasmine-focused --captureExceptions spec/",
-    "benchmark": "benchmark/benchmark.coffee"
-  }
+    "build": "prebuildify --napi --strip",
+    "build:dev": "node-gyp rebuild",
+    "test": "node --test test/",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "types": "src/oniguruma.d.ts",
+  "files": [
+    "binding.gyp",
+    "deps",
+    "src",
+    "prebuilds"
+  ],
+  "gypfile": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
 }

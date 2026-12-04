@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "log.h"
+#include "main_notifier.h"
 #include "message.h"
 #include "result.h"
 #include "thread.h"
@@ -44,7 +45,7 @@ Thread::DispatchTable::DispatchTable()
 
 const Thread::DispatchTable Thread::command_handlers;
 
-Thread::Thread(std::string &&name, uv_async_t *main_callback, unique_ptr<ThreadStarter> starter) :
+Thread::Thread(std::string &&name, MainNotifier *main_callback, unique_ptr<ThreadStarter> starter) :
   name{move(name)},
   state{State::STOPPED},
   starter{move(starter)},
@@ -175,12 +176,12 @@ Result<> Thread::emit(Message &&message)
 {
   out.enqueue(move(message));
 
-  int uv_err = uv_async_send(main_callback);
-  if (uv_err != 0) {
-    return error_result(uv_strerror(uv_err));
-  }
+  return notify_main();
+}
 
-  return ok_result();
+Result<> Thread::notify_main()
+{
+  return main_callback->notify();
 }
 
 Result<Thread::OfflineCommandOutcome> Thread::handle_offline_command(const CommandPayload *payload)

@@ -1,25 +1,21 @@
 #ifndef NODE_TREE_SITTER_CONVERSIONS_H_
 #define NODE_TREE_SITTER_CONVERSIONS_H_
 
-#include <nan.h>
-#include <v8.h>
+#include <napi.h>
 #include <tree_sitter/api.h>
 
 namespace node_tree_sitter {
 
-void InitConversions(v8::Local<v8::Object> exports);
-v8::Local<v8::Object> RangeToJS(const TSRange &);
-v8::Local<v8::Object> PointToJS(const TSPoint &);
-void TransferPoint(const TSPoint &);
-v8::Local<v8::Number> ByteCountToJS(uint32_t);
-Nan::Maybe<TSPoint> PointFromJS(const v8::Local<v8::Value> &);
-Nan::Maybe<uint32_t> ByteCountFromJS(const v8::Local<v8::Value> &);
-Nan::Maybe<TSRange> RangeFromJS(const v8::Local<v8::Value> &);
+void InitConversions(Napi::Env env, Napi::Object exports);
+Napi::Object RangeToJS(Napi::Env, const TSRange &);
+Napi::Object PointToJS(Napi::Env, const TSPoint &);
+void TransferPoint(Napi::Env, const TSPoint &);
+Napi::Number ByteCountToJS(Napi::Env, uint32_t);
 
-extern Nan::Persistent<v8::String> row_key;
-extern Nan::Persistent<v8::String> column_key;
-extern Nan::Persistent<v8::String> start_key;
-extern Nan::Persistent<v8::String> end_key;
+// These throw a JS TypeError (C++ exception) on invalid input.
+TSPoint PointFromJS(Napi::Value);
+uint32_t ByteCountFromJS(Napi::Value);
+TSRange RangeFromJS(Napi::Value);
 
 }  // namespace node_tree_sitter
 

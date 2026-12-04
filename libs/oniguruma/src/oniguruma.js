@@ -1,7 +1,9 @@
 'use strict'
 
-const OnigScanner = require('../build/Release/onig_scanner.node').OnigScanner
-const OnigString = require('../build/Release/onig_scanner.node').OnigString
+// N-API addon: prebuilds/<platform>-<arch>/*.node (npm run build), falling back to build/Release
+const native = require('node-gyp-build')(require('path').join(__dirname, '..'))
+const OnigScanner = native.OnigScanner
+const OnigString = native.OnigString
 
 function OnigRegExp(source) {
   this.source = source;

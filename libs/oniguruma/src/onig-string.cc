@@ -1,43 +1,35 @@
 #include "onig-string.h"
 
-using ::v8::FunctionTemplate;
-using ::v8::Context;
+#include <atomic>
 
-void OnigString::Init(Local<Object> target) {
-  Local<FunctionTemplate> tpl = Nan::New<FunctionTemplate>(OnigString::New);
-  tpl->SetClassName(Nan::New<String>("OnigString").ToLocalChecked());
-  tpl->InstanceTemplate()->SetInternalFieldCount(1);
-  Local<Context> context = Nan::GetCurrentContext();
-  Nan::Set(target, Nan::New<String>("OnigString").ToLocalChecked(), tpl->GetFunction(context).ToLocalChecked());
+namespace {
+std::atomic<int> idGenerator(0);
 }
 
-NAN_METHOD(OnigString::New) {
-  Local<String> content = Local<String>::Cast(info[0]);
-  if (!content->IsString()) {
-    Nan::ThrowTypeError("Argument must be a string");
-    return;
+Napi::Function OnigStringWrap::Init(Napi::Env env) {
+  return DefineClass(env, "OnigString", {});
+}
+
+OnigStringWrap::OnigStringWrap(const Napi::CallbackInfo& info) : Napi::ObjectWrap<OnigStringWrap>(info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 1 || !info[0].IsString()) {
+    throw Napi::TypeError::New(env, "Argument must be a string");
   }
-
-  OnigString* string = new OnigString(content);
-  string->Wrap(info.This());
-  Nan::Set(info.This(), Nan::New("content").ToLocalChecked(), content);
+  string_.reset(new OnigString(info[0].As<Napi::String>()));
+  info.This().As<Napi::Object>().Set("content", info[0]);
 }
 
-OnigString::OnigString(Local<String> value)
-  : utf8Value(value), utf8_length_(utf8Value.length()) {
-  static int idGenerator = 0;
-  uniqueId_ = ++idGenerator;
-
-  hasMultiByteChars = ((size_t)value->Length() != utf8_length_);
+OnigString::OnigString(Napi::String value)
+  : uniqueId_(++idGenerator), utf8Value_(value.Utf8Value()), utf8_length_(utf8Value_.size()),
+    utf16_length_(0), utf16OffsetToUtf8(nullptr), utf8OffsetToUtf16(nullptr) {
+  // String length in UTF-16 code units, without copying the string.
+  size_t utf16Length = 0;
+  napi_get_value_string_utf16(value.Env(), value, nullptr, 0, &utf16Length);
+  hasMultiByteChars = (utf16Length != utf8_length_);
 
   if (hasMultiByteChars) {
-#if NODE_MODULE_VERSION > 48
-    v8::Isolate *isolate = v8::Isolate::GetCurrent();
-    String::Value utf16Value(isolate, value);
-#else
-    String::Value utf16Value(value);
-#endif
-    utf16_length_ = utf16Value.length();
+    std::u16string utf16Value = value.Utf16Value();
+    utf16_length_ = utf16Value.size();
 
     utf16OffsetToUtf8 = new int[utf16_length_ + 1];
     utf16OffsetToUtf8[utf16_length_] = utf8_length_;
@@ -48,7 +40,7 @@ OnigString::OnigString(Local<String> value)
     // http://stackoverflow.com/a/148766
     int i8 = 0;
     for (int i16 = 0, len = utf16_length_; i16 < len; i16++) {
-      uint16_t in = (*utf16Value)[i16];
+      uint16_t in = utf16Value[i16];
 
       unsigned int codepoint = in;
       bool wasSurrogatePair = false;
@@ -56,7 +48,7 @@ OnigString::OnigString(Local<String> value)
       if (in >= 0xd800 && in <= 0xdbff) {
         // Hit a high surrogate, try to look for a matching low surrogate
         if (i16 + 1 < len) {
-          uint16_t next = (*utf16Value)[i16 + 1];
+          uint16_t next = utf16Value[i16 + 1];
           if (next >= 0xdc00 && next <= 0xdfff) {
             // Found the matching low surrogate
             codepoint = (((in - 0xd800) << 10) + 0x10000) | (next - 0xdc00);
@@ -98,7 +90,7 @@ OnigString::~OnigString() {
   }
 }
 
-int OnigString::ConvertUtf8OffsetToUtf16(int utf8Offset) {
+int OnigString::ConvertUtf8OffsetToUtf16(int utf8Offset) const {
   if (hasMultiByteChars) {
     if (utf8Offset < 0) {
       return 0;
@@ -111,7 +103,7 @@ int OnigString::ConvertUtf8OffsetToUtf16(int utf8Offset) {
   return utf8Offset;
 }
 
-int OnigString::ConvertUtf16OffsetToUtf8(int utf16Offset) {
+int OnigString::ConvertUtf16OffsetToUtf8(int utf16Offset) const {
   if (hasMultiByteChars) {
     if (utf16Offset < 0) {
       return 0;

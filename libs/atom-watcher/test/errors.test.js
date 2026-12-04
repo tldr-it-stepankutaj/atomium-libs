@@ -1,4 +1,4 @@
-/* eslint-dev mocha */
+require('./global')
 
 const { Fixture } = require('./helper')
 const { EventMatcher } = require('./matcher')
@@ -15,8 +15,8 @@ describe('error reporting', function () {
     matcher = new EventMatcher(fixture)
   })
 
-  afterEach(async function () {
-    await fixture.after(this.currentTest)
+  afterEach(async function (t) {
+    await fixture.after(t)
   })
 
   it('rejects the promise if the path does not exist', async function () {

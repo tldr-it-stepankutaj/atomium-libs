@@ -11,6 +11,7 @@
             "src/message.cpp",
             "src/message_buffer.cpp",
             "src/thread_starter.cpp",
+            "src/main_notifier.cpp",
             "src/thread.cpp",
             "src/status.cpp",
             "src/worker/worker_thread.cpp",
@@ -20,14 +21,32 @@
             "src/polling/polling_iterator.cpp",
             "src/polling/polling_thread.cpp",
             "src/helper/libuv.cpp",
-            "src/nan/async_callback.cpp",
-            "src/nan/all_callback.cpp",
-            "src/nan/functional_callback.cpp",
-            "src/nan/options.cpp"
+            "src/napi/async_callback.cpp",
+            "src/napi/all_callback.cpp",
+            "src/napi/functional_callback.cpp",
+            "src/napi/options.cpp"
         ],
         "include_dirs": [
-            "<!(node -e \"require('nan')\")"
+            "<!(node -p \"require('node-addon-api').include_dir\")"
         ],
+        # N-API: no V8 headers, so no C++20 requirement and no per-Electron rebuilds.
+        "defines": ["NAPI_VERSION=8", "NAPI_CPP_EXCEPTIONS"],
+        "cflags!": ["-fno-exceptions"],
+        "cflags_cc!": ["-fno-exceptions"],
+        "cflags_cc": ["-std=c++17", "-fexceptions", "-Wall"],
+        "xcode_settings": {
+            "GCC_ENABLE_CPP_EXCEPTIONS": "YES",
+            "CLANG_CXX_LANGUAGE_STANDARD": "c++17",
+            "CLANG_CXX_LIBRARY": "libc++",
+            "MACOSX_DEPLOYMENT_TARGET": "11.0"
+        },
+        "msvs_settings": {
+            "VCCLCompilerTool": {
+                "AdditionalOptions": ["/std:c++17"],
+                "ExceptionHandling": 1,
+                "WarningLevel": 3
+            }
+        },
         "conditions": [
             ["OS=='mac'", {
                 "defines": [
@@ -52,7 +71,10 @@
                     }
                 },
                 "xcode_settings": {
-                    'MACOSX_DEPLOYMENT_TARGET': '11.0'
+                    "GCC_ENABLE_CPP_EXCEPTIONS": "YES",
+                    "CLANG_CXX_LANGUAGE_STANDARD": "c++17",
+                    "CLANG_CXX_LIBRARY": "libc++",
+                    "MACOSX_DEPLOYMENT_TARGET": "11.0"
                 }
             }],
             ["OS=='win'", {
@@ -80,43 +102,6 @@
                     "src/worker/linux/linux_worker_platform.cpp"
                 ]
             }]
-        ],
-        "configurations": {
-            "Debug": {
-                "msvs_settings": {
-                    "VCCLCompilerTool": {
-                        "AdditionalOptions": ["/std:c++20"],
-                        "ExceptionHandling": "2",
-                        "WarningLevel": "3",
-                        "DebugInformationFormat": "3",
-                        "Optimization": "0"
-                    }
-                }
-            },
-            "Release": {
-                "msvs_settings": {
-                    "VCCLCompilerTool": {
-                        "AdditionalOptions": ["/std:c++20"],
-                        "ExceptionHandling": "2",
-                        "WarningLevel": "3",
-                        "Optimization": "3"
-                    }
-                }
-            }
-        }
-    }],
-    "target_defaults": {
-        "cflags_cc": [
-            "-std=c++20",
-            "-Wall"
-        ],
-        "conditions": [
-            ['OS=="mac"', {
-                "xcode_settings": {
-                    'CLANG_CXX_LIBRARY': 'libc++',
-                    'CLANG_CXX_LANGUAGE_STANDARD': 'c++20'
-                }
-            }]
         ]
-    }
+    }]
 }

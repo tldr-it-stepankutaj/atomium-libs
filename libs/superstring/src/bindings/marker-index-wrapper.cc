@@ -1,384 +1,216 @@
 #include "marker-index-wrapper.h"
 #include <unordered_map>
+#include "addon-data.h"
 #include "marker-index.h"
-#include "nan.h"
-#include "noop.h"
-#include "optional.h"
+#include "number-conversion.h"
 #include "point-wrapper.h"
 #include "range.h"
 
-using namespace v8;
 using std::unordered_map;
+using number_conversion::uint32_from_js;
 
-static Nan::Persistent<v8::FunctionTemplate> marker_index_constructor_template;
-static Nan::Persistent<String> start_string;
-static Nan::Persistent<String> end_string;
-static Nan::Persistent<String> touch_string;
-static Nan::Persistent<String> inside_string;
-static Nan::Persistent<String> overlap_string;
-static Nan::Persistent<String> surround_string;
-static Nan::Persistent<String> containing_start_string;
-static Nan::Persistent<String> boundaries_string;
-static Nan::Persistent<String> position_string;
-static Nan::Persistent<String> starting_string;
-static Nan::Persistent<String> ending_string;
-
-void MarkerIndexWrapper::init(Local<Object> exports) {
-  Local<FunctionTemplate> constructor_template = Nan::New<FunctionTemplate>(construct);
-  constructor_template->SetClassName(Nan::New<String>("MarkerIndex").ToLocalChecked());
-  constructor_template->InstanceTemplate()->SetInternalFieldCount(1);
-
-  const auto &prototype_template = constructor_template->PrototypeTemplate();
-
-  Nan::SetTemplate(prototype_template, Nan::New<String>("delete").ToLocalChecked(), Nan::New<FunctionTemplate>(noop), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("generateRandomNumber").ToLocalChecked(),
-                          Nan::New<FunctionTemplate>(generate_random_number), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("insert").ToLocalChecked(), Nan::New<FunctionTemplate>(insert), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("setExclusive").ToLocalChecked(), Nan::New<FunctionTemplate>(set_exclusive), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("remove").ToLocalChecked(), Nan::New<FunctionTemplate>(remove), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("has").ToLocalChecked(), Nan::New<FunctionTemplate>(has), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("splice").ToLocalChecked(), Nan::New<FunctionTemplate>(splice), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("getStart").ToLocalChecked(), Nan::New<FunctionTemplate>(get_start), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("getEnd").ToLocalChecked(), Nan::New<FunctionTemplate>(get_end), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("getRange").ToLocalChecked(), Nan::New<FunctionTemplate>(get_range), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("compare").ToLocalChecked(), Nan::New<FunctionTemplate>(compare), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("findIntersecting").ToLocalChecked(),
-                          Nan::New<FunctionTemplate>(find_intersecting), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("findContaining").ToLocalChecked(),
-                          Nan::New<FunctionTemplate>(find_containing), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("findContainedIn").ToLocalChecked(),
-                          Nan::New<FunctionTemplate>(find_contained_in), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("findStartingIn").ToLocalChecked(),
-                          Nan::New<FunctionTemplate>(find_starting_in), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("findStartingAt").ToLocalChecked(),
-                          Nan::New<FunctionTemplate>(find_starting_at), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("findEndingIn").ToLocalChecked(), Nan::New<FunctionTemplate>(find_ending_in), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("findEndingAt").ToLocalChecked(), Nan::New<FunctionTemplate>(find_ending_at), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("findBoundariesAfter").ToLocalChecked(), Nan::New<FunctionTemplate>(find_boundaries_after), None);
-  Nan::SetTemplate(prototype_template, Nan::New<String>("dump").ToLocalChecked(), Nan::New<FunctionTemplate>(dump), None);
-
-  start_string.Reset(Nan::Persistent<String>(Nan::New("start").ToLocalChecked()));
-  end_string.Reset(Nan::Persistent<String>(Nan::New("end").ToLocalChecked()));
-  touch_string.Reset(Nan::Persistent<String>(Nan::New("touch").ToLocalChecked()));
-  inside_string.Reset(Nan::Persistent<String>(Nan::New("inside").ToLocalChecked()));
-  overlap_string.Reset(Nan::Persistent<String>(Nan::New("overlap").ToLocalChecked()));
-  surround_string.Reset(Nan::Persistent<String>(Nan::New("surround").ToLocalChecked()));
-  containing_start_string.Reset(Nan::Persistent<String>(Nan::New("containingStart").ToLocalChecked()));
-  boundaries_string.Reset(Nan::Persistent<String>(Nan::New("boundaries").ToLocalChecked()));
-  position_string.Reset(Nan::Persistent<String>(Nan::New("position").ToLocalChecked()));
-  starting_string.Reset(Nan::Persistent<String>(Nan::New("starting").ToLocalChecked()));
-  ending_string.Reset(Nan::Persistent<String>(Nan::New("ending").ToLocalChecked()));
-
-  marker_index_constructor_template.Reset(constructor_template);
-  Nan::Set(exports, Nan::New("MarkerIndex").ToLocalChecked(), Nan::GetFunction(constructor_template).ToLocalChecked());
+static unsigned seed_from_js(const Napi::CallbackInfo &info) {
+  return info.Length() > 0 ? uint32_from_js(info[0]) : 0u;
 }
 
-MarkerIndex *MarkerIndexWrapper::from_js(Local<Value> value) {
-  auto js_marker_index = Local<Object>::Cast(value);
-  if (!Nan::New(marker_index_constructor_template)->HasInstance(js_marker_index)) {
-    return nullptr;
-  }
-  return &Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(js_marker_index)->marker_index;
+MarkerIndexWrapper::MarkerIndexWrapper(const Napi::CallbackInfo &info) :
+  Napi::ObjectWrap<MarkerIndexWrapper>(info),
+  marker_index{seed_from_js(info)} {}
+
+void MarkerIndexWrapper::init(Napi::Env env, Napi::Object exports) {
+  Napi::Function constructor = DefineClass(env, "MarkerIndex", {
+    InstanceMethod<&MarkerIndexWrapper::delete_>("delete", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::generate_random_number>("generateRandomNumber", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::insert>("insert", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::set_exclusive>("setExclusive", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::remove>("remove", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::has>("has", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::splice>("splice", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::get_start>("getStart", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::get_end>("getEnd", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::get_range>("getRange", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::compare>("compare", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::find_intersecting>("findIntersecting", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::find_containing>("findContaining", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::find_contained_in>("findContainedIn", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::find_starting_in>("findStartingIn", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::find_starting_at>("findStartingAt", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::find_ending_in>("findEndingIn", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::find_ending_at>("findEndingAt", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::find_boundaries_after>("findBoundariesAfter", napi_default_method),
+    InstanceMethod<&MarkerIndexWrapper::dump>("dump", napi_default_method),
+  });
+  addon_data(env)->marker_index_ctor = Napi::Persistent(constructor);
+  exports.Set("MarkerIndex", constructor);
 }
 
-void MarkerIndexWrapper::construct(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto seed = Nan::To<unsigned>(info[0]);
-  MarkerIndexWrapper *marker_index = new MarkerIndexWrapper(seed.IsJust() ? seed.FromJust() : 0u);
-  marker_index->Wrap(info.This());
+MarkerIndex *MarkerIndexWrapper::from_js(Napi::Value value) {
+  if (!value.IsObject()) return nullptr;
+  Napi::Env env = value.Env();
+  Napi::Object object = value.As<Napi::Object>();
+  if (!object.InstanceOf(addon_data(env)->marker_index_ctor.Value())) return nullptr;
+  return &Unwrap(object)->marker_index;
 }
 
-void MarkerIndexWrapper::generate_random_number(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-  int random = wrapper->marker_index.generate_random_number();
-  info.GetReturnValue().Set(Nan::New<v8::Number>(random));
+void MarkerIndexWrapper::delete_(const Napi::CallbackInfo &) {}
+
+Napi::Value MarkerIndexWrapper::generate_random_number(const Napi::CallbackInfo &info) {
+  int random = marker_index.generate_random_number();
+  return Napi::Number::New(info.Env(), random);
 }
 
-Local<Set> MarkerIndexWrapper::marker_ids_set_to_js(const MarkerIndex::MarkerIdSet &marker_ids) {
-  Isolate *isolate = v8::Isolate::GetCurrent();
-  Local<Context> context = isolate->GetCurrentContext();
-  Local<v8::Set> js_set = v8::Set::New(isolate);
-
+// Builds `new Set([...ids])`: one native call per id would be much slower than
+// letting V8 consume a plain array.
+Napi::Value MarkerIndexWrapper::marker_ids_set_to_js(Napi::Env env, const MarkerIndex::MarkerIdSet &marker_ids) {
+  Napi::Array array = Napi::Array::New(env, marker_ids.size());
+  uint32_t i = 0;
   for (MarkerIndex::MarkerId id : marker_ids) {
-    // Not sure why Set::Add warns if we don't use its return value, but
-    // just doing it to avoid the warning.
-    js_set = js_set->Add(context, Nan::New<Integer>(id)).ToLocalChecked();
+    array.Set(i++, Napi::Number::New(env, id));
   }
-
-  return js_set;
+  return addon_data(env)->set_ctor.New({array});
 }
 
-Local<Array> MarkerIndexWrapper::marker_ids_vector_to_js(const std::vector<MarkerIndex::MarkerId> &marker_ids) {
-  Local<Array> js_array = Nan::New<Array>(marker_ids.size());
-
-  Isolate *isolate = v8::Isolate::GetCurrent();
-  Local<Context> context = isolate->GetCurrentContext();
+Napi::Array MarkerIndexWrapper::marker_ids_vector_to_js(Napi::Env env, const std::vector<MarkerIndex::MarkerId> &marker_ids) {
+  Napi::Array js_array = Napi::Array::New(env, marker_ids.size());
   for (size_t i = 0; i < marker_ids.size(); i++) {
-    js_array->Set(context, i, Nan::New<Integer>(marker_ids[i]));
+    js_array.Set(static_cast<uint32_t>(i), Napi::Number::New(env, marker_ids[i]));
   }
   return js_array;
 }
 
-Local<Object> MarkerIndexWrapper::snapshot_to_js(const unordered_map<MarkerIndex::MarkerId, Range> &snapshot) {
-  Local<Object> result_object = Nan::New<Object>();
-  Isolate *isolate = v8::Isolate::GetCurrent();
-  Local<Context> context = isolate->GetCurrentContext();
+void MarkerIndexWrapper::insert(const Napi::CallbackInfo &info) {
+  MarkerIndex::MarkerId id = uint32_from_js(info[0]);
+  Point start = PointWrapper::point_from_js(info[1]);
+  Point end = PointWrapper::point_from_js(info[2]);
+  marker_index.insert(id, start, end);
+}
+
+void MarkerIndexWrapper::set_exclusive(const Napi::CallbackInfo &info) {
+  MarkerIndex::MarkerId id = uint32_from_js(info[0]);
+  bool exclusive = info[1].ToBoolean().Value();
+  marker_index.set_exclusive(id, exclusive);
+}
+
+void MarkerIndexWrapper::remove(const Napi::CallbackInfo &info) {
+  marker_index.remove(uint32_from_js(info[0]));
+}
+
+Napi::Value MarkerIndexWrapper::has(const Napi::CallbackInfo &info) {
+  bool result = marker_index.has(uint32_from_js(info[0]));
+  return Napi::Boolean::New(info.Env(), result);
+}
+
+Napi::Value MarkerIndexWrapper::splice(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  Point start = PointWrapper::point_from_js(info[0]);
+  Point old_extent = PointWrapper::point_from_js(info[1]);
+  Point new_extent = PointWrapper::point_from_js(info[2]);
+  MarkerIndex::SpliceResult result = marker_index.splice(start, old_extent, new_extent);
+
+  Napi::Object invalidated = Napi::Object::New(env);
+  invalidated.Set("touch", marker_ids_set_to_js(env, result.touch));
+  invalidated.Set("inside", marker_ids_set_to_js(env, result.inside));
+  invalidated.Set("overlap", marker_ids_set_to_js(env, result.overlap));
+  invalidated.Set("surround", marker_ids_set_to_js(env, result.surround));
+  return invalidated;
+}
+
+Napi::Value MarkerIndexWrapper::get_start(const Napi::CallbackInfo &info) {
+  Point result = marker_index.get_start(uint32_from_js(info[0]));
+  return PointWrapper::from_point(info.Env(), result);
+}
+
+Napi::Value MarkerIndexWrapper::get_end(const Napi::CallbackInfo &info) {
+  Point result = marker_index.get_end(uint32_from_js(info[0]));
+  return PointWrapper::from_point(info.Env(), result);
+}
+
+Napi::Value MarkerIndexWrapper::get_range(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  Range range = marker_index.get_range(uint32_from_js(info[0]));
+  Napi::Object result = Napi::Object::New(env);
+  result.Set("start", PointWrapper::from_point(env, range.start));
+  result.Set("end", PointWrapper::from_point(env, range.end));
+  return result;
+}
+
+Napi::Value MarkerIndexWrapper::compare(const Napi::CallbackInfo &info) {
+  MarkerIndex::MarkerId id1 = uint32_from_js(info[0]);
+  MarkerIndex::MarkerId id2 = uint32_from_js(info[1]);
+  return Napi::Number::New(info.Env(), marker_index.compare(id1, id2));
+}
+
+Napi::Value MarkerIndexWrapper::find_intersecting(const Napi::CallbackInfo &info) {
+  Point start = PointWrapper::point_from_js(info[0]);
+  Point end = PointWrapper::point_from_js(info[1]);
+  return marker_ids_set_to_js(info.Env(), marker_index.find_intersecting(start, end));
+}
+
+Napi::Value MarkerIndexWrapper::find_containing(const Napi::CallbackInfo &info) {
+  Point start = PointWrapper::point_from_js(info[0]);
+  Point end = PointWrapper::point_from_js(info[1]);
+  return marker_ids_set_to_js(info.Env(), marker_index.find_containing(start, end));
+}
+
+Napi::Value MarkerIndexWrapper::find_contained_in(const Napi::CallbackInfo &info) {
+  Point start = PointWrapper::point_from_js(info[0]);
+  Point end = PointWrapper::point_from_js(info[1]);
+  return marker_ids_set_to_js(info.Env(), marker_index.find_contained_in(start, end));
+}
+
+Napi::Value MarkerIndexWrapper::find_starting_in(const Napi::CallbackInfo &info) {
+  Point start = PointWrapper::point_from_js(info[0]);
+  Point end = PointWrapper::point_from_js(info[1]);
+  return marker_ids_set_to_js(info.Env(), marker_index.find_starting_in(start, end));
+}
+
+Napi::Value MarkerIndexWrapper::find_starting_at(const Napi::CallbackInfo &info) {
+  Point position = PointWrapper::point_from_js(info[0]);
+  return marker_ids_set_to_js(info.Env(), marker_index.find_starting_at(position));
+}
+
+Napi::Value MarkerIndexWrapper::find_ending_in(const Napi::CallbackInfo &info) {
+  Point start = PointWrapper::point_from_js(info[0]);
+  Point end = PointWrapper::point_from_js(info[1]);
+  return marker_ids_set_to_js(info.Env(), marker_index.find_ending_in(start, end));
+}
+
+Napi::Value MarkerIndexWrapper::find_ending_at(const Napi::CallbackInfo &info) {
+  Point position = PointWrapper::point_from_js(info[0]);
+  return marker_ids_set_to_js(info.Env(), marker_index.find_ending_at(position));
+}
+
+Napi::Value MarkerIndexWrapper::find_boundaries_after(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  Point start = PointWrapper::point_from_js(info[0]);
+  size_t max_count = uint32_from_js(info[1]);
+
+  MarkerIndex::BoundaryQueryResult result = marker_index.find_boundaries_after(start, max_count);
+  Napi::Object js_result = Napi::Object::New(env);
+  js_result.Set("containingStart", marker_ids_vector_to_js(env, result.containing_start));
+
+  Napi::Array js_boundaries = Napi::Array::New(env, result.boundaries.size());
+  for (size_t i = 0; i < result.boundaries.size(); i++) {
+    const MarkerIndex::Boundary &boundary = result.boundaries[i];
+    Napi::Object js_boundary = Napi::Object::New(env);
+    js_boundary.Set("position", PointWrapper::from_point(env, boundary.position));
+    js_boundary.Set("starting", marker_ids_set_to_js(env, boundary.starting));
+    js_boundary.Set("ending", marker_ids_set_to_js(env, boundary.ending));
+    js_boundaries.Set(static_cast<uint32_t>(i), js_boundary);
+  }
+  js_result.Set("boundaries", js_boundaries);
+  return js_result;
+}
+
+Napi::Value MarkerIndexWrapper::dump(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  unordered_map<MarkerIndex::MarkerId, Range> snapshot = marker_index.dump();
+  Napi::Object result = Napi::Object::New(env);
   for (auto &pair : snapshot) {
-    Local<Object> range = Nan::New<Object>();
-    range->Set(context, Nan::New(start_string), PointWrapper::from_point(pair.second.start));
-    range->Set(context, Nan::New(end_string), PointWrapper::from_point(pair.second.end));
-    result_object->Set(context, Nan::New<Integer>(pair.first), range);
+    Napi::Object range = Napi::Object::New(env);
+    range.Set("start", PointWrapper::from_point(env, pair.second.start));
+    range.Set("end", PointWrapper::from_point(env, pair.second.end));
+    result.Set(Napi::Number::New(env, pair.first), range);
   }
-  return result_object;
+  return result;
 }
-
-optional<MarkerIndex::MarkerId> MarkerIndexWrapper::marker_id_from_js(Local<Value> value) {
-  auto result = unsigned_from_js(value);
-  if (result) {
-    return *result;
-  } else {
-    return optional<MarkerIndex::MarkerId>{};
-  }
-}
-
-optional<unsigned> MarkerIndexWrapper::unsigned_from_js(Local<Value> value) {
-  Nan::Maybe<unsigned> result = Nan::To<unsigned>(value);
-  if (!result.IsJust()) {
-    Nan::ThrowTypeError("Expected an non-negative integer value.");
-    return optional<unsigned>{};
-  }
-  return result.FromJust();
-}
-
-optional<bool> MarkerIndexWrapper::bool_from_js(Local<Value> value) {
-  Nan::MaybeLocal<Boolean> maybe_boolean = Nan::To<Boolean>(value);
-  Local<Boolean> boolean;
-  if (!maybe_boolean.ToLocal(&boolean)) {
-    Nan::ThrowTypeError("Expected an boolean.");
-    return optional<bool>{};
-  }
-
-  return boolean->Value();
-}
-
-void MarkerIndexWrapper::insert(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<MarkerIndex::MarkerId> id = marker_id_from_js(info[0]);
-  optional<Point> start = PointWrapper::point_from_js(info[1]);
-  optional<Point> end = PointWrapper::point_from_js(info[2]);
-
-  if (id && start && end) {
-    wrapper->marker_index.insert(*id, *start, *end);
-  }
-}
-
-void MarkerIndexWrapper::set_exclusive(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<MarkerIndex::MarkerId> id = marker_id_from_js(info[0]);
-  optional<bool> exclusive = bool_from_js(info[1]);
-
-  if (id && exclusive) {
-    wrapper->marker_index.set_exclusive(*id, *exclusive);
-  }
-}
-
-void MarkerIndexWrapper::remove(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<MarkerIndex::MarkerId> id = marker_id_from_js(info[0]);
-  if (id) {
-    wrapper->marker_index.remove(*id);
-  }
-}
-
-void MarkerIndexWrapper::has(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<MarkerIndex::MarkerId> id = marker_id_from_js(info[0]);
-  if (id) {
-    bool result = wrapper->marker_index.has(*id);
-    info.GetReturnValue().Set(Nan::New(result));
-  }
-}
-
-void MarkerIndexWrapper::splice(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<Point> start = PointWrapper::point_from_js(info[0]);
-  optional<Point> old_extent = PointWrapper::point_from_js(info[1]);
-  optional<Point> new_extent = PointWrapper::point_from_js(info[2]);
-  if (start && old_extent && new_extent) {
-    MarkerIndex::SpliceResult result = wrapper->marker_index.splice(*start, *old_extent, *new_extent);
-
-    Local<Object> invalidated = Nan::New<Object>();
-    Nan::Set(invalidated, Nan::New(touch_string), marker_ids_set_to_js(result.touch));
-    Nan::Set(invalidated, Nan::New(inside_string), marker_ids_set_to_js(result.inside));
-    Nan::Set(invalidated, Nan::New(inside_string), marker_ids_set_to_js(result.inside));
-    Nan::Set(invalidated, Nan::New(overlap_string), marker_ids_set_to_js(result.overlap));
-    Nan::Set(invalidated, Nan::New(surround_string), marker_ids_set_to_js(result.surround));
-    info.GetReturnValue().Set(invalidated);
-  }
-}
-
-void MarkerIndexWrapper::get_start(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<MarkerIndex::MarkerId> id = marker_id_from_js(info[0]);
-  if (id) {
-    Point result = wrapper->marker_index.get_start(*id);
-    info.GetReturnValue().Set(PointWrapper::from_point(result));
-  }
-}
-
-void MarkerIndexWrapper::get_end(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<MarkerIndex::MarkerId> id = marker_id_from_js(info[0]);
-  if (id) {
-    Point result = wrapper->marker_index.get_end(*id);
-    info.GetReturnValue().Set(PointWrapper::from_point(result));
-  }
-}
-
-void MarkerIndexWrapper::get_range(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<MarkerIndex::MarkerId> id = marker_id_from_js(info[0]);
-  if (id) {
-    Range range = wrapper->marker_index.get_range(*id);
-    auto result = Nan::New<Object>();
-    Nan::Set(result, Nan::New(start_string), PointWrapper::from_point(range.start));
-    Nan::Set(result, Nan::New(end_string), PointWrapper::from_point(range.end));
-    info.GetReturnValue().Set(result);
-  }
-}
-
-void MarkerIndexWrapper::compare(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-  optional<MarkerIndex::MarkerId> id1 = marker_id_from_js(info[0]);
-  optional<MarkerIndex::MarkerId> id2 = marker_id_from_js(info[1]);
-  if (id1 && id2) {
-    info.GetReturnValue().Set(wrapper->marker_index.compare(*id1, *id2));
-  }
-}
-
-void MarkerIndexWrapper::find_intersecting(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<Point> start = PointWrapper::point_from_js(info[0]);
-  optional<Point> end = PointWrapper::point_from_js(info[1]);
-
-  if (start && end) {
-    MarkerIndex::MarkerIdSet result = wrapper->marker_index.find_intersecting(*start, *end);
-    info.GetReturnValue().Set(marker_ids_set_to_js(result));
-  }
-}
-
-void MarkerIndexWrapper::find_containing(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<Point> start = PointWrapper::point_from_js(info[0]);
-  optional<Point> end = PointWrapper::point_from_js(info[1]);
-
-  if (start && end) {
-    MarkerIndex::MarkerIdSet result = wrapper->marker_index.find_containing(*start, *end);
-    info.GetReturnValue().Set(marker_ids_set_to_js(result));
-  }
-}
-
-void MarkerIndexWrapper::find_contained_in(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<Point> start = PointWrapper::point_from_js(info[0]);
-  optional<Point> end = PointWrapper::point_from_js(info[1]);
-
-  if (start && end) {
-    MarkerIndex::MarkerIdSet result = wrapper->marker_index.find_contained_in(*start, *end);
-    info.GetReturnValue().Set(marker_ids_set_to_js(result));
-  }
-}
-
-void MarkerIndexWrapper::find_starting_in(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<Point> start = PointWrapper::point_from_js(info[0]);
-  optional<Point> end = PointWrapper::point_from_js(info[1]);
-
-  if (start && end) {
-    MarkerIndex::MarkerIdSet result = wrapper->marker_index.find_starting_in(*start, *end);
-    info.GetReturnValue().Set(marker_ids_set_to_js(result));
-  }
-}
-
-void MarkerIndexWrapper::find_starting_at(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<Point> position = PointWrapper::point_from_js(info[0]);
-
-  if (position) {
-    MarkerIndex::MarkerIdSet result = wrapper->marker_index.find_starting_at(*position);
-    info.GetReturnValue().Set(marker_ids_set_to_js(result));
-  }
-}
-
-void MarkerIndexWrapper::find_ending_in(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<Point> start = PointWrapper::point_from_js(info[0]);
-  optional<Point> end = PointWrapper::point_from_js(info[1]);
-
-  if (start && end) {
-    MarkerIndex::MarkerIdSet result = wrapper->marker_index.find_ending_in(*start, *end);
-    info.GetReturnValue().Set(marker_ids_set_to_js(result));
-  }
-}
-
-void MarkerIndexWrapper::find_ending_at(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<Point> position = PointWrapper::point_from_js(info[0]);
-
-  if (position) {
-    MarkerIndex::MarkerIdSet result = wrapper->marker_index.find_ending_at(*position);
-    info.GetReturnValue().Set(marker_ids_set_to_js(result));
-  }
-}
-
-void MarkerIndexWrapper::find_boundaries_after(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-
-  optional<Point> start = PointWrapper::point_from_js(info[0]);
-  optional<size_t> max_count;
-  Local<Integer> js_max_count;
-  if (Nan::To<Integer>(info[1]).ToLocal(&js_max_count)) {
-    max_count = Nan::To<uint32_t>(js_max_count).FromMaybe(0);
-  }
-
-  if (start && max_count) {
-    MarkerIndex::BoundaryQueryResult result = wrapper->marker_index.find_boundaries_after(*start, *max_count);
-    Local<Object> js_result = Nan::New<Object>();
-    Nan::Set(js_result, Nan::New(containing_start_string), marker_ids_vector_to_js(result.containing_start));
-
-    Local<Array> js_boundaries = Nan::New<Array>(result.boundaries.size());
-    for (size_t i = 0; i < result.boundaries.size(); i++) {
-      MarkerIndex::Boundary boundary = result.boundaries[i];
-      Local<Object> js_boundary = Nan::New<Object>();
-      Nan::Set(js_boundary, Nan::New(position_string), PointWrapper::from_point(boundary.position));
-      Nan::Set(js_boundary, Nan::New(starting_string), marker_ids_set_to_js(boundary.starting));
-      Nan::Set(js_boundary, Nan::New(ending_string), marker_ids_set_to_js(boundary.ending));
-      Nan::Set(js_boundaries, i, js_boundary);
-    }
-    Nan::Set(js_result, Nan::New(boundaries_string), js_boundaries);
-
-    info.GetReturnValue().Set(js_result);
-  }
-}
-
-void MarkerIndexWrapper::dump(const Nan::FunctionCallbackInfo<Value> &info) {
-  MarkerIndexWrapper *wrapper = Nan::ObjectWrap::Unwrap<MarkerIndexWrapper>(info.This());
-  unordered_map<MarkerIndex::MarkerId, Range> snapshot = wrapper->marker_index.dump();
-  info.GetReturnValue().Set(snapshot_to_js(snapshot));
-}
-
-MarkerIndexWrapper::MarkerIndexWrapper(unsigned seed) : marker_index{seed} {}

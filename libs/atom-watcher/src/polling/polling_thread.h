@@ -26,7 +26,7 @@ const uint_fast32_t DEFAULT_POLL_THROTTLE = 1000;
 class PollingThread : public Thread
 {
 public:
-  explicit PollingThread(uv_async_t *main_callback);
+  explicit PollingThread(MainNotifier *main_callback);
   PollingThread(const PollingThread &) = delete;
   PollingThread(PollingThread &&) = delete;
   ~PollingThread() override = default;

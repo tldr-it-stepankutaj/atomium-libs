@@ -1,9 +1,8 @@
 #include "./node.h"
-#include <nan.h>
-#include <tree_sitter/api.h>
+#include <algorithm>
+#include <string>
 #include <vector>
-#include <v8.h>
-#include "./util.h"
+#include "./addon.h"
 #include "./conversions.h"
 #include "./tree.h"
 #include "./tree_cursor.h"
@@ -12,33 +11,21 @@ namespace node_tree_sitter {
 namespace node_methods {
 
 using std::vector;
-using namespace v8;
 
 static const uint32_t FIELD_COUNT_PER_NODE = 6;
 
-static uint32_t *transfer_buffer = nullptr;
-static uint32_t transfer_buffer_length = 0;
-static Nan::Persistent<Object> module_exports;
-static Nan::Persistent<ArrayBuffer> transfer_buffer_holder;
-static TSTreeCursor scratch_cursor = {nullptr, nullptr, {0, 0}};
-
-static inline void setup_transfer_buffer(uint32_t node_count) {
+static inline void setup_transfer_buffer(Napi::Env env, uint32_t node_count) {
+  AddonData *data = GetAddonData(env);
   uint32_t new_length = node_count * FIELD_COUNT_PER_NODE;
-  if (new_length > transfer_buffer_length) {
-    // Electron enables the V8 sandbox, so ArrayBuffers can no longer wrap
-    // externally malloc'd memory (ArrayBuffer::New(isolate, void*, size) is
-    // gone and NewBackingStore(void*...) aborts). Allocate the buffer through
-    // V8 instead and point `transfer_buffer` at its contents. A strong
-    // persistent handle keeps the ArrayBuffer (and thus the pointer) alive.
-    transfer_buffer_length = new_length;
-    auto js_transfer_buffer = ArrayBuffer::New(Isolate::GetCurrent(), transfer_buffer_length * sizeof(uint32_t));
-    transfer_buffer_holder.Reset(js_transfer_buffer);
-    transfer_buffer = static_cast<uint32_t *>(js_transfer_buffer->Data());
-    Nan::Set(
-      Nan::New(module_exports),
-      Nan::New("nodeTransferArray").ToLocalChecked(),
-      Uint32Array::New(js_transfer_buffer, 0, transfer_buffer_length)
-    );
+  if (new_length > data->node_transfer_length) {
+    // The ArrayBuffer is allocated by V8 (the V8 sandbox of Electron forbids
+    // wrapping external memory). The persistent reference keeps it (and the
+    // raw pointer) alive; JS re-reads `nodeTransferArray` on every call.
+    data->node_transfer_length = new_length;
+    auto buffer = Napi::ArrayBuffer::New(env, new_length * sizeof(uint32_t));
+    data->node_transfer_holder = Napi::Persistent(buffer);
+    data->node_transfer_buffer = static_cast<uint32_t *>(buffer.Data());
+    data->exports.Value().Set("nodeTransferArray", Napi::Uint32Array::New(env, new_length, buffer, 0));
   }
 }
 
@@ -48,545 +35,394 @@ static inline bool operator<=(const TSPoint &left, const TSPoint &right) {
   return left.column <= right.column;
 }
 
-static void MarshalNodes(const Nan::FunctionCallbackInfo<Value> &info,
-                         const Tree *tree, const TSNode *nodes, uint32_t node_count) {
-  info.GetReturnValue().Set(GetMarshalNodes(info, tree, nodes, node_count));
+static inline void write_node(uint32_t *p, TSNode node) {
+  MarshalNodeId(node.id, p);
+  p += 2;
+  *(p++) = node.context[0];
+  *(p++) = node.context[1];
+  *(p++) = node.context[2];
+  *(p++) = node.context[3];
 }
 
-void MarshalNode(const Nan::FunctionCallbackInfo<Value> &info, const Tree *tree, TSNode node) {
-  info.GetReturnValue().Set(GetMarshalNode(info, tree, node));
-}
-
-Local<Value> GetMarshalNodes(const Nan::FunctionCallbackInfo<Value> &info,
-                         const Tree *tree, const TSNode *nodes, uint32_t node_count) {
-  auto result = Nan::New<Array>();
-  setup_transfer_buffer(node_count);
-  uint32_t *p = transfer_buffer;
+Napi::Value GetMarshalNodes(Napi::Env env, const Tree *tree, const TSNode *nodes, uint32_t node_count) {
+  Napi::Array result = Napi::Array::New(env, node_count);
+  setup_transfer_buffer(env, node_count);
+  uint32_t *p = GetAddonData(env)->node_transfer_buffer;
   for (unsigned i = 0; i < node_count; i++) {
     TSNode node = nodes[i];
-    const auto &cache_entry = tree->cached_nodes_.find(node.id);
-    if (cache_entry == tree->cached_nodes_.end()) {
-      MarshalNodeId(node.id, p);
-      p += 2;
-      *(p++) = node.context[0];
-      *(p++) = node.context[1];
-      *(p++) = node.context[2];
-      *(p++) = node.context[3];
+    Napi::Value cached = tree->CachedNode(env, node.id);
+    if (cached.IsEmpty()) {
+      write_node(p, node);
+      p += FIELD_COUNT_PER_NODE;
       if (node.id) {
-        Nan::Set(result, i, Nan::New(ts_node_symbol(node)));
+        result.Set(i, Napi::Number::New(env, ts_node_symbol(node)));
       } else {
-        Nan::Set(result, i, Nan::Null());
+        result.Set(i, env.Null());
       }
     } else {
-      Nan::Set(result, i, Nan::New(cache_entry->second->node));
+      result.Set(i, cached);
     }
   }
   return result;
 }
 
-Local<Value> GetMarshalNode(const Nan::FunctionCallbackInfo<Value> &info, const Tree *tree, TSNode node) {
-  const auto &cache_entry = tree->cached_nodes_.find(node.id);
-  if (cache_entry == tree->cached_nodes_.end()) {
-    setup_transfer_buffer(1);
-    uint32_t *p = transfer_buffer;
-    MarshalNodeId(node.id, p);
-    p += 2;
-    *(p++) = node.context[0];
-    *(p++) = node.context[1];
-    *(p++) = node.context[2];
-    *(p++) = node.context[3];
+Napi::Value GetMarshalNode(Napi::Env env, const Tree *tree, TSNode node) {
+  Napi::Value cached = tree->CachedNode(env, node.id);
+  if (cached.IsEmpty()) {
+    setup_transfer_buffer(env, 1);
+    write_node(GetAddonData(env)->node_transfer_buffer, node);
     if (node.id) {
-      return Nan::New(ts_node_symbol(node));
+      return Napi::Number::New(env, ts_node_symbol(node));
     }
   } else {
-    return Nan::New(cache_entry->second->node);
+    return cached;
   }
-  return Nan::Null();
+  return env.Null();
 }
 
-void MarshalNullNode() {
-  memset(transfer_buffer, 0, FIELD_COUNT_PER_NODE * sizeof(transfer_buffer[0]));
+static void MarshalNullNode(Napi::Env env) {
+  memset(GetAddonData(env)->node_transfer_buffer, 0, FIELD_COUNT_PER_NODE * sizeof(uint32_t));
 }
 
-TSNode UnmarshalNode(const Tree *tree) {
+TSNode UnmarshalNode(Napi::Env env, const Tree *tree) {
+  if (!tree || !tree->tree_) throw Napi::TypeError::New(env, "Argument must be a tree");
+
+  const uint32_t *buffer = GetAddonData(env)->node_transfer_buffer;
   TSNode result = {{0, 0, 0, 0}, nullptr, nullptr};
   result.tree = tree->tree_;
-  if (!result.tree) {
-    Nan::ThrowTypeError("Argument must be a tree");
-    return result;
-  }
-
-  result.id = UnmarshalNodeId(&transfer_buffer[0]);
-  result.context[0] = transfer_buffer[2];
-  result.context[1] = transfer_buffer[3];
-  result.context[2] = transfer_buffer[4];
-  result.context[3] = transfer_buffer[5];
+  result.id = UnmarshalNodeId(&buffer[0]);
+  result.context[0] = buffer[2];
+  result.context[1] = buffer[3];
+  result.context[2] = buffer[4];
+  result.context[3] = buffer[5];
   return result;
 }
 
-static void ToString(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
+// Common prologue: `info[0]` is the tree, the node is in the transfer buffer.
+#define NODE_PROLOGUE                                      \
+  Napi::Env env = info.Env();                              \
+  const Tree *tree = Tree::UnwrapTree(info[0]);            \
+  TSNode node = UnmarshalNode(env, tree);
+
+#define NULL_NODE_RESULT \
+  { MarshalNullNode(env); return env.Undefined(); }
+
+static Napi::Value ToString(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
   if (node.id) {
-    const char *string = ts_node_string(node);
-    info.GetReturnValue().Set(Nan::New(string).ToLocalChecked());
-    free((char *)string);
+    char *string = ts_node_string(node);
+    Napi::String result = Napi::String::New(env, string);
+    free(string);
+    return result;
   }
+  return env.Undefined();
 }
 
-static void IsMissing(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (node.id) {
-    bool result = ts_node_is_missing(node);
-    info.GetReturnValue().Set(Nan::New<Boolean>(result));
-  }
+static Napi::Value IsMissing(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return Napi::Boolean::New(env, ts_node_is_missing(node));
+  return env.Undefined();
 }
 
-static void HasChanges(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (node.id) {
-    bool result = ts_node_has_changes(node);
-    info.GetReturnValue().Set(Nan::New<Boolean>(result));
-  }
+static Napi::Value HasChanges(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return Napi::Boolean::New(env, ts_node_has_changes(node));
+  return env.Undefined();
 }
 
-static void HasError(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (node.id) {
-    bool result = ts_node_has_error(node);
-    info.GetReturnValue().Set(Nan::New<Boolean>(result));
-  }
+static Napi::Value HasError(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return Napi::Boolean::New(env, ts_node_has_error(node));
+  return env.Undefined();
 }
 
-static void FirstNamedChildForIndex(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
+static Napi::Value FirstNamedChildForIndex(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
   if (node.id) {
-    Nan::Maybe<uint32_t> byte = ByteCountFromJS(info[1]);
-    if (byte.IsJust()) {
-      MarshalNode(info, tree, ts_node_first_named_child_for_byte(node, byte.FromJust()));
-      return;
-    }
+    uint32_t byte = ByteCountFromJS(info[1]);
+    return GetMarshalNode(env, tree, ts_node_first_named_child_for_byte(node, byte));
   }
-  MarshalNullNode();
+  NULL_NODE_RESULT
 }
 
-static void FirstChildForIndex(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
+static Napi::Value FirstChildForIndex(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
   if (node.id && info.Length() > 1) {
-    Nan::Maybe<uint32_t> byte = ByteCountFromJS(info[1]);
-    if (byte.IsJust()) {
-      MarshalNode(info, tree, ts_node_first_child_for_byte(node, byte.FromJust()));
-      return;
-    }
+    uint32_t byte = ByteCountFromJS(info[1]);
+    return GetMarshalNode(env, tree, ts_node_first_child_for_byte(node, byte));
   }
-  MarshalNullNode();
+  NULL_NODE_RESULT
 }
 
-static void NamedDescendantForIndex(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
+static Napi::Value NamedDescendantForIndex(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
   if (node.id) {
-    Nan::Maybe<uint32_t> maybe_min = ByteCountFromJS(info[1]);
-    Nan::Maybe<uint32_t> maybe_max = ByteCountFromJS(info[2]);
-    if (maybe_min.IsJust() && maybe_max.IsJust()) {
-      uint32_t min = maybe_min.FromJust();
-      uint32_t max = maybe_max.FromJust();
-      MarshalNode(info, tree, ts_node_named_descendant_for_byte_range(node, min, max));
-      return;
-    }
+    uint32_t min = ByteCountFromJS(info[1]);
+    uint32_t max = ByteCountFromJS(info[2]);
+    return GetMarshalNode(env, tree, ts_node_named_descendant_for_byte_range(node, min, max));
   }
-  MarshalNullNode();
+  NULL_NODE_RESULT
 }
 
-static void DescendantForIndex(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
+static Napi::Value DescendantForIndex(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
   if (node.id) {
-    Nan::Maybe<uint32_t> maybe_min = ByteCountFromJS(info[1]);
-    Nan::Maybe<uint32_t> maybe_max = ByteCountFromJS(info[2]);
-    if (maybe_min.IsJust() && maybe_max.IsJust()) {
-      uint32_t min = maybe_min.FromJust();
-      uint32_t max = maybe_max.FromJust();
-      MarshalNode(info, tree, ts_node_descendant_for_byte_range(node, min, max));
-      return;
-    }
+    uint32_t min = ByteCountFromJS(info[1]);
+    uint32_t max = ByteCountFromJS(info[2]);
+    return GetMarshalNode(env, tree, ts_node_descendant_for_byte_range(node, min, max));
   }
-  MarshalNullNode();
+  NULL_NODE_RESULT
 }
 
-static void NamedDescendantForPosition(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
+static Napi::Value NamedDescendantForPosition(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
   if (node.id) {
-    Nan::Maybe<TSPoint> maybe_min = PointFromJS(info[1]);
-    Nan::Maybe<TSPoint> maybe_max = PointFromJS(info[2]);
-    if (maybe_min.IsJust() && maybe_max.IsJust()) {
-      TSPoint min = maybe_min.FromJust();
-      TSPoint max = maybe_max.FromJust();
-      MarshalNode(info, tree, ts_node_named_descendant_for_point_range(node, min, max));
-      return;
-    }
+    TSPoint min = PointFromJS(info[1]);
+    TSPoint max = PointFromJS(info[2]);
+    return GetMarshalNode(env, tree, ts_node_named_descendant_for_point_range(node, min, max));
   }
-  MarshalNullNode();
+  NULL_NODE_RESULT
 }
 
-static void DescendantForPosition(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
+static Napi::Value DescendantForPosition(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
   if (node.id) {
-    Nan::Maybe<TSPoint> maybe_min = PointFromJS(info[1]);
-    Nan::Maybe<TSPoint> maybe_max = PointFromJS(info[2]);
-    if (maybe_min.IsJust() && maybe_max.IsJust()) {
-      TSPoint min = maybe_min.FromJust();
-      TSPoint max = maybe_max.FromJust();
-      MarshalNode(info, tree, ts_node_descendant_for_point_range(node, min, max));
-      return;
-    }
+    TSPoint min = PointFromJS(info[1]);
+    TSPoint max = PointFromJS(info[2]);
+    return GetMarshalNode(env, tree, ts_node_descendant_for_point_range(node, min, max));
   }
-  MarshalNullNode();
+  NULL_NODE_RESULT
 }
 
-static void Type(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
+static Napi::Value Type(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return Napi::String::New(env, ts_node_type(node));
+  return env.Undefined();
+}
 
+static Napi::Value TypeId(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return Napi::Number::New(env, ts_node_symbol(node));
+  return env.Undefined();
+}
+
+static Napi::Value IsNamed(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return Napi::Boolean::New(env, ts_node_is_named(node));
+  return env.Undefined();
+}
+
+static Napi::Value StartIndex(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return Napi::Number::New(env, static_cast<int32_t>(ts_node_start_byte(node) / 2));
+  return env.Undefined();
+}
+
+static Napi::Value EndIndex(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return Napi::Number::New(env, static_cast<int32_t>(ts_node_end_byte(node) / 2));
+  return env.Undefined();
+}
+
+static Napi::Value StartPosition(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) TransferPoint(env, ts_node_start_point(node));
+  return env.Undefined();
+}
+
+static Napi::Value EndPosition(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) TransferPoint(env, ts_node_end_point(node));
+  return env.Undefined();
+}
+
+static Napi::Value Child(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
   if (node.id) {
-    const char *result = ts_node_type(node);
-    info.GetReturnValue().Set(Nan::New(result).ToLocalChecked());
+    if (!IsUint32(info[1])) throw Napi::TypeError::New(env, "Second argument must be an integer");
+    return GetMarshalNode(env, tree, ts_node_child(node, ToUint32(info[1])));
   }
+  NULL_NODE_RESULT
 }
 
-static void TypeId(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
+static Napi::Value NamedChild(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
   if (node.id) {
-    TSSymbol result = ts_node_symbol(node);
-    info.GetReturnValue().Set(Nan::New(result));
+    if (!IsUint32(info[1])) throw Napi::TypeError::New(env, "Second argument must be an integer");
+    return GetMarshalNode(env, tree, ts_node_named_child(node, ToUint32(info[1])));
   }
+  NULL_NODE_RESULT
 }
 
-static void IsNamed(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
-  if (node.id) {
-    bool result = ts_node_is_named(node);
-    info.GetReturnValue().Set(Nan::New(result));
-  }
+static Napi::Value ChildCount(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return Napi::Number::New(env, ts_node_child_count(node));
+  return env.Undefined();
 }
 
-static void StartIndex(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
-  if (node.id) {
-    int32_t result = ts_node_start_byte(node) / 2;
-    info.GetReturnValue().Set(Nan::New<Integer>(result));
-  }
+static Napi::Value NamedChildCount(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return Napi::Number::New(env, ts_node_named_child_count(node));
+  return env.Undefined();
 }
 
-static void EndIndex(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
-  if (node.id) {
-    int32_t result = ts_node_end_byte(node) / 2;
-    info.GetReturnValue().Set(Nan::New<Integer>(result));
-  }
+static Napi::Value FirstChild(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return GetMarshalNode(env, tree, ts_node_child(node, 0));
+  NULL_NODE_RESULT
 }
 
-static void StartPosition(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
-  if (node.id) {
-    TransferPoint(ts_node_start_point(node));
-  }
+static Napi::Value FirstNamedChild(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return GetMarshalNode(env, tree, ts_node_named_child(node, 0));
+  NULL_NODE_RESULT
 }
 
-static void EndPosition(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
-  if (node.id) {
-    TransferPoint(ts_node_end_point(node));
-  }
-}
-
-static void Child(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
-  if (node.id) {
-    if (!info[1]->IsUint32()) {
-      Nan::ThrowTypeError("Second argument must be an integer");
-      return;
-    }
-    uint32_t index = Nan::To<uint32_t>(info[1]).FromJust();
-    MarshalNode(info, tree, ts_node_child(node, index));
-    return;
-  }
-  MarshalNullNode();
-}
-
-static void NamedChild(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
-  if (node.id) {
-    if (!info[1]->IsUint32()) {
-      Nan::ThrowTypeError("Second argument must be an integer");
-      return;
-    }
-    uint32_t index = Nan::To<uint32_t>(info[1]).FromJust();
-    MarshalNode(info, tree, ts_node_named_child(node, index));
-    return;
-  }
-  MarshalNullNode();
-}
-
-static void ChildCount(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
-  if (node.id) {
-    info.GetReturnValue().Set(Nan::New(ts_node_child_count(node)));
-  }
-}
-
-static void NamedChildCount(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
-  if (node.id) {
-    info.GetReturnValue().Set(Nan::New(ts_node_named_child_count(node)));
-  }
-}
-
-static void FirstChild(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (node.id) {
-    MarshalNode(info, tree, ts_node_child(node, 0));
-    return;
-  }
-  MarshalNullNode();
-}
-
-static void FirstNamedChild(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (node.id) {
-    MarshalNode(info, tree, ts_node_named_child(node, 0));
-    return;
-  }
-  MarshalNullNode();
-}
-
-static void LastChild(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
+static Napi::Value LastChild(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
   if (node.id) {
     uint32_t child_count = ts_node_child_count(node);
-    if (child_count > 0) {
-      MarshalNode(info, tree, ts_node_child(node, child_count - 1));
-      return;
-    }
+    if (child_count > 0) return GetMarshalNode(env, tree, ts_node_child(node, child_count - 1));
   }
-  MarshalNullNode();
+  NULL_NODE_RESULT
 }
 
-static void LastNamedChild(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
+static Napi::Value LastNamedChild(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
   if (node.id) {
     uint32_t child_count = ts_node_named_child_count(node);
-    if (child_count > 0) {
-      MarshalNode(info, tree, ts_node_named_child(node, child_count - 1));
-      return;
-    }
+    if (child_count > 0) return GetMarshalNode(env, tree, ts_node_named_child(node, child_count - 1));
   }
-  MarshalNullNode();
+  NULL_NODE_RESULT
 }
 
-static void Parent(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (node.id) {
-    MarshalNode(info, tree, ts_node_parent(node));
-    return;
-  }
-  MarshalNullNode();
+static Napi::Value Parent(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return GetMarshalNode(env, tree, ts_node_parent(node));
+  NULL_NODE_RESULT
 }
 
-static void NextSibling(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (node.id) {
-    MarshalNode(info, tree, ts_node_next_sibling(node));
-    return;
-  }
-  MarshalNullNode();
+static Napi::Value NextSibling(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return GetMarshalNode(env, tree, ts_node_next_sibling(node));
+  NULL_NODE_RESULT
 }
 
-static void NextNamedSibling(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (node.id) {
-    MarshalNode(info, tree, ts_node_next_named_sibling(node));
-    return;
-  }
-  MarshalNullNode();
+static Napi::Value NextNamedSibling(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return GetMarshalNode(env, tree, ts_node_next_named_sibling(node));
+  NULL_NODE_RESULT
 }
 
-static void PreviousSibling(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (node.id) {
-    MarshalNode(info, tree, ts_node_prev_sibling(node));
-    return;
-  }
-  MarshalNullNode();
+static Napi::Value PreviousSibling(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return GetMarshalNode(env, tree, ts_node_prev_sibling(node));
+  NULL_NODE_RESULT
 }
 
-static void PreviousNamedSibling(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (node.id) {
-    MarshalNode(info, tree, ts_node_prev_named_sibling(node));
-    return;
-  }
-  MarshalNullNode();
+static Napi::Value PreviousNamedSibling(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (node.id) return GetMarshalNode(env, tree, ts_node_prev_named_sibling(node));
+  NULL_NODE_RESULT
 }
 
 struct SymbolSet {
-  std::basic_string<TSSymbol> symbols;
-  void add(TSSymbol symbol) { symbols += symbol; }
-  bool contains(TSSymbol symbol) { return symbols.find(symbol) != symbols.npos; }
+  vector<TSSymbol> symbols;
+  void add(TSSymbol symbol) { symbols.push_back(symbol); }
+  bool contains(TSSymbol symbol) const {
+    return std::find(symbols.begin(), symbols.end(), symbol) != symbols.end();
+  }
 };
 
-bool symbol_set_from_js(SymbolSet *symbols, const Local<Value> &value, const TSLanguage *language) {
-  if (!value->IsArray()) {
-    Nan::ThrowTypeError("Argument must be a string or array of strings");
-    return false;
-  }
-
-  unsigned symbol_count = ts_language_symbol_count(language);
-
-  Local<Array> js_types = Local<Array>::Cast(value);
-  for (unsigned i = 0, n = js_types->Length(); i < n; i++) {
-    Local<Value> js_node_type_value;
-    if (Nan::Get(js_types, i).ToLocal(&js_node_type_value)) {
-      Local<String> js_node_type;
-      if (Nan::To<String>(js_node_type_value).ToLocal(&js_node_type)) {
-        // String::WriteUtf8's signature changed in newer V8; Nan::Utf8String
-        // is version-independent.
-        Nan::Utf8String utf8_type(js_node_type);
-        std::string node_type(*utf8_type ? *utf8_type : "", utf8_type.length());
-
-        if (node_type == "ERROR") {
-          symbols->add(static_cast<TSSymbol>(-1));
-        } else {
-          for (TSSymbol j = 0; j < symbol_count; j++) {
-            if (node_type == ts_language_symbol_name(language, j)) {
-              symbols->add(j);
-            }
-          }
-        }
-
-        continue;
-      }
-    }
-
-    Nan::ThrowTypeError("Argument must be a string or array of strings");
-    return false;
-  }
-
-  return true;
-}
-
-static void Children(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (!node.id) return;
-
-  vector<TSNode> result;
-  ts_tree_cursor_reset(&scratch_cursor, node);
-  if (ts_tree_cursor_goto_first_child(&scratch_cursor)) {
-    do {
-      TSNode child = ts_tree_cursor_current_node(&scratch_cursor);
-      result.push_back(child);
-    } while (ts_tree_cursor_goto_next_sibling(&scratch_cursor));
-  }
-
-  MarshalNodes(info, tree, result.data(), result.size());
-}
-
-static void NamedChildren(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (!node.id) return;
-
-  vector<TSNode> result;
-  ts_tree_cursor_reset(&scratch_cursor, node);
-  if (ts_tree_cursor_goto_first_child(&scratch_cursor)) {
-    do {
-      TSNode child = ts_tree_cursor_current_node(&scratch_cursor);
-      if (ts_node_is_named(child)) {
-        result.push_back(child);
-      }
-    } while (ts_tree_cursor_goto_next_sibling(&scratch_cursor));
-  }
-
-  MarshalNodes(info, tree, result.data(), result.size());
-}
-
-static void DescendantsOfType(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (!node.id) return;
+static SymbolSet symbol_set_from_js(Napi::Value value, const TSLanguage *language) {
+  Napi::Env env = value.Env();
+  const char *message = "Argument must be a string or array of strings";
+  if (!value.IsArray()) throw Napi::TypeError::New(env, message);
 
   SymbolSet symbols;
-  if (!symbol_set_from_js(&symbols, info[1], ts_tree_language(node.tree))) return;
+  unsigned symbol_count = ts_language_symbol_count(language);
+
+  Napi::Array js_types = value.As<Napi::Array>();
+  for (unsigned i = 0, n = js_types.Length(); i < n; i++) {
+    std::string node_type;
+    try {
+      node_type = js_types.Get(i).ToString().Utf8Value();
+    } catch (const Napi::Error &) {
+      throw Napi::TypeError::New(env, message);
+    }
+
+    if (node_type == "ERROR") {
+      symbols.add(static_cast<TSSymbol>(-1));
+    } else {
+      for (TSSymbol j = 0; j < symbol_count; j++) {
+        if (node_type == ts_language_symbol_name(language, j)) {
+          symbols.add(j);
+        }
+      }
+    }
+  }
+
+  return symbols;
+}
+
+static Napi::Value Children(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (!node.id) return env.Undefined();
+
+  TSTreeCursor &cursor = GetAddonData(env)->scratch_cursor;
+  vector<TSNode> result;
+  ts_tree_cursor_reset(&cursor, node);
+  if (ts_tree_cursor_goto_first_child(&cursor)) {
+    do {
+      result.push_back(ts_tree_cursor_current_node(&cursor));
+    } while (ts_tree_cursor_goto_next_sibling(&cursor));
+  }
+
+  return GetMarshalNodes(env, tree, result.data(), result.size());
+}
+
+static Napi::Value NamedChildren(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (!node.id) return env.Undefined();
+
+  TSTreeCursor &cursor = GetAddonData(env)->scratch_cursor;
+  vector<TSNode> result;
+  ts_tree_cursor_reset(&cursor, node);
+  if (ts_tree_cursor_goto_first_child(&cursor)) {
+    do {
+      TSNode child = ts_tree_cursor_current_node(&cursor);
+      if (ts_node_is_named(child)) result.push_back(child);
+    } while (ts_tree_cursor_goto_next_sibling(&cursor));
+  }
+
+  return GetMarshalNodes(env, tree, result.data(), result.size());
+}
+
+static Napi::Value DescendantsOfType(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (!node.id) return env.Undefined();
+
+  SymbolSet symbols = symbol_set_from_js(info[1], ts_tree_language(node.tree));
 
   TSPoint start_point = {0, 0};
   TSPoint end_point = {UINT32_MAX, UINT32_MAX};
 
-  if (info.Length() > 2 && info[2]->IsObject()) {
-    auto maybe_start_point = PointFromJS(info[2]);
-    if (maybe_start_point.IsNothing()) return;
-    start_point = maybe_start_point.FromJust();
-  }
+  if (info.Length() > 2 && info[2].IsObject()) start_point = PointFromJS(info[2]);
+  if (info.Length() > 3 && info[3].IsObject()) end_point = PointFromJS(info[3]);
 
-  if (info.Length() > 3 && info[3]->IsObject()) {
-    auto maybe_end_point = PointFromJS(info[3]);
-    if (maybe_end_point.IsNothing()) return;
-    end_point = maybe_end_point.FromJust();
-  }
-
+  TSTreeCursor &cursor = GetAddonData(env)->scratch_cursor;
   vector<TSNode> found;
-  ts_tree_cursor_reset(&scratch_cursor, node);
+  ts_tree_cursor_reset(&cursor, node);
   auto already_visited_children = false;
   while (true) {
-    TSNode descendant = ts_tree_cursor_current_node(&scratch_cursor);
+    TSNode descendant = ts_tree_cursor_current_node(&cursor);
 
     if (!already_visited_children) {
       if (ts_node_end_point(descendant) <= start_point) {
-        if (ts_tree_cursor_goto_next_sibling(&scratch_cursor)) {
+        if (ts_tree_cursor_goto_next_sibling(&cursor)) {
           already_visited_children = false;
         } else {
-          if (!ts_tree_cursor_goto_parent(&scratch_cursor)) break;
+          if (!ts_tree_cursor_goto_parent(&cursor)) break;
           already_visited_children = true;
         }
         continue;
@@ -598,101 +434,95 @@ static void DescendantsOfType(const Nan::FunctionCallbackInfo<Value> &info) {
         found.push_back(descendant);
       }
 
-      if (ts_tree_cursor_goto_first_child(&scratch_cursor)) {
+      if (ts_tree_cursor_goto_first_child(&cursor)) {
         already_visited_children = false;
-      } else if (ts_tree_cursor_goto_next_sibling(&scratch_cursor)) {
+      } else if (ts_tree_cursor_goto_next_sibling(&cursor)) {
         already_visited_children = false;
       } else {
-        if (!ts_tree_cursor_goto_parent(&scratch_cursor)) break;
+        if (!ts_tree_cursor_goto_parent(&cursor)) break;
         already_visited_children = true;
       }
     } else {
-      if (ts_tree_cursor_goto_next_sibling(&scratch_cursor)) {
+      if (ts_tree_cursor_goto_next_sibling(&cursor)) {
         already_visited_children = false;
       } else {
-        if (!ts_tree_cursor_goto_parent(&scratch_cursor)) break;
+        if (!ts_tree_cursor_goto_parent(&cursor)) break;
       }
     }
   }
 
-  MarshalNodes(info, tree, found.data(), found.size());
+  return GetMarshalNodes(env, tree, found.data(), found.size());
 }
 
-static void ChildNodesForFieldId(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (!node.id) return;
+static Napi::Value ChildNodesForFieldId(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (!node.id) return env.Undefined();
 
-  auto maybe_field_id = Nan::To<uint32_t>(info[1]);
-  if (!maybe_field_id.IsJust()) {
-    Nan::ThrowTypeError("Second argument must be an integer");
-    return;
+  uint32_t field_id;
+  try {
+    field_id = ToUint32(info[1]);
+  } catch (const Napi::Error &) {
+    throw Napi::TypeError::New(env, "Second argument must be an integer");
   }
-  uint32_t field_id = maybe_field_id.FromJust();
 
+  TSTreeCursor &cursor = GetAddonData(env)->scratch_cursor;
   vector<TSNode> result;
-  ts_tree_cursor_reset(&scratch_cursor, node);
-  if (ts_tree_cursor_goto_first_child(&scratch_cursor)) {
+  ts_tree_cursor_reset(&cursor, node);
+  if (ts_tree_cursor_goto_first_child(&cursor)) {
     do {
-      TSNode child = ts_tree_cursor_current_node(&scratch_cursor);
-      if (ts_tree_cursor_current_field_id(&scratch_cursor) == field_id) {
-        result.push_back(child);
-      }
-    } while (ts_tree_cursor_goto_next_sibling(&scratch_cursor));
+      TSNode child = ts_tree_cursor_current_node(&cursor);
+      if (ts_tree_cursor_current_field_id(&cursor) == field_id) result.push_back(child);
+    } while (ts_tree_cursor_goto_next_sibling(&cursor));
   }
 
-  MarshalNodes(info, tree, result.data(), result.size());
+  return GetMarshalNodes(env, tree, result.data(), result.size());
 }
 
-static void ChildNodeForFieldId(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-
+static Napi::Value ChildNodeForFieldId(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
   if (node.id) {
-    auto maybe_field_id = Nan::To<uint32_t>(info[1]);
-    if (!maybe_field_id.IsJust()) {
-      Nan::ThrowTypeError("Second argument must be an integer");
-      return;
+    uint32_t field_id;
+    try {
+      field_id = ToUint32(info[1]);
+    } catch (const Napi::Error &) {
+      throw Napi::TypeError::New(env, "Second argument must be an integer");
     }
-    uint32_t field_id = maybe_field_id.FromJust();
-    MarshalNode(info, tree, ts_node_child_by_field_id(node, field_id));
-    return;
+    return GetMarshalNode(env, tree, ts_node_child_by_field_id(node, field_id));
   }
-  MarshalNullNode();
+  NULL_NODE_RESULT
 }
 
-static void Closest(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
-  if (!node.id) return;
+static Napi::Value Closest(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
+  if (!node.id) return env.Undefined();
 
-  SymbolSet symbols;
-  if (!symbol_set_from_js(&symbols, info[1], ts_tree_language(node.tree))) return;
+  SymbolSet symbols = symbol_set_from_js(info[1], ts_tree_language(node.tree));
 
   for (;;) {
     TSNode parent = ts_node_parent(node);
     if (!parent.id) break;
     if (symbols.contains(ts_node_symbol(parent))) {
-      MarshalNode(info, tree, parent);
-      return;
+      return GetMarshalNode(env, tree, parent);
     }
     node = parent;
   }
 
-  MarshalNullNode();
+  NULL_NODE_RESULT
 }
 
-static void Walk(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = Tree::UnwrapTree(info[0]);
-  TSNode node = UnmarshalNode(tree);
+static Napi::Value Walk(const Napi::CallbackInfo &info) {
+  NODE_PROLOGUE
   TSTreeCursor cursor = ts_tree_cursor_new(node);
-  info.GetReturnValue().Set(TreeCursor::NewInstance(cursor));
+  return TreeCursor::NewInstance(env, cursor);
 }
 
-void Init(Local<Object> exports) {
-  Local<Object> result = Nan::New<Object>();
+void Init(Napi::Env env, Napi::Object exports) {
+  struct MethodPair {
+    const char *name;
+    Napi::Value (*callback)(const Napi::CallbackInfo &);
+  };
 
-  FunctionPair methods[] = {
+  MethodPair methods[] = {
     {"startIndex", StartIndex},
     {"endIndex", EndIndex},
     {"type", Type},
@@ -732,18 +562,13 @@ void Init(Local<Object> exports) {
     {"childNodesForFieldId", ChildNodesForFieldId},
   };
 
-  for (size_t i = 0; i < length_of_array(methods); i++) {
-    Nan::Set(
-      result,
-      Nan::New(methods[i].name).ToLocalChecked(),
-      Nan::GetFunction(Nan::New<FunctionTemplate>(methods[i].callback)).ToLocalChecked()
-    );
+  Napi::Object result = Napi::Object::New(env);
+  for (const MethodPair &method : methods) {
+    result.Set(method.name, Napi::Function::New(env, method.callback, method.name));
   }
 
-  module_exports.Reset(exports);
-  setup_transfer_buffer(1);
-
-  Nan::Set(exports, Nan::New("NodeMethods").ToLocalChecked(), result);
+  setup_transfer_buffer(env, 1);
+  exports.Set("NodeMethods", result);
 }
 
 }  // namespace node_methods

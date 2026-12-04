@@ -1,3 +1,4 @@
+require('./global')
 const path = require('path')
 const { Emitter } = require('event-kit')
 

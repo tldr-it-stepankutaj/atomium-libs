@@ -1,37 +1,36 @@
 #ifndef SRC_ONIG_SCANNER_WORKER_H_
 #define SRC_ONIG_SCANNER_WORKER_H_
 
+#include <napi.h>
+
 #include <memory>
+#include <string>
 #include <vector>
 
-#include "nan.h"
 #include "onig-reg-exp.h"
 #include "onig-searcher.h"
+#include "onig-string.h"
 
 using ::std::shared_ptr;
 using ::std::vector;
 
-class OnigScannerWorker : public Nan::AsyncWorker {
+// Searches on a thread-pool thread, then calls callback(null, match | null) on the JS thread.
+class OnigScannerWorker : public Napi::AsyncWorker {
  public:
-  OnigScannerWorker(Nan::Callback *callback,
+  OnigScannerWorker(Napi::Function callback,
                     vector<shared_ptr<OnigRegExp>> regExps,
-                    Local<String> v8String,
+                    Napi::String v8String,
                     int charOffset)
-    : Nan::AsyncWorker(callback),
-      charOffset(charOffset) {
-        source = new OnigString(v8String);
-    searcher = shared_ptr<OnigSearcher>(new OnigSearcher(regExps));
-  }
+    : Napi::AsyncWorker(callback),
+      source(new OnigString(v8String)),
+      charOffset(charOffset),
+      searcher(new OnigSearcher(regExps)) {}
 
-  ~OnigScannerWorker() {
-    delete source;
-  }
-
-  void Execute();
-  void HandleOKCallback();
+  void Execute() override;
+  void OnOK() override;
 
  private:
-  OnigString* source;
+  std::unique_ptr<OnigString> source;
   int charOffset;
   shared_ptr<OnigSearcher> searcher;
   shared_ptr<OnigResult> bestResult;

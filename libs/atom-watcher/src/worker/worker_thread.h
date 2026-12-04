@@ -15,7 +15,7 @@ class WorkerPlatform;
 class WorkerThread : public Thread
 {
 public:
-  explicit WorkerThread(uv_async_t *main_callback);
+  explicit WorkerThread(MainNotifier *main_callback);
   ~WorkerThread() override;
 
   WorkerThread(const WorkerThread &) = delete;

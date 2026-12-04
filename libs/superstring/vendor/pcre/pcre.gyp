@@ -45,6 +45,8 @@
                 'OTHER_CFLAGS': [
                     '-Wno-unused-function'
                 ],
+                # Keep in sync with binding.gyp (avoids linker version warnings).
+                'MACOSX_DEPLOYMENT_TARGET': '11.0',
             },
             "direct_dependent_settings": {
                 "include_dirs": [

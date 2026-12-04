@@ -1,13 +1,11 @@
+const path = require('path')
 const logger = require('./logger')
 
 let watcher = null
 function getWatcher () {
   if (!watcher) {
-    try {
-      watcher = require('../build/Release/watcher.node')
-    } catch (err) {
-      watcher = require('../build/Debug/watcher.node')
-    }
+    // N-API prebuilt binary (prebuilds/<platform>-<arch>/), falling back to build/Release or build/Debug.
+    watcher = require('node-gyp-build')(path.join(__dirname, '..'))
   }
   return watcher
 }

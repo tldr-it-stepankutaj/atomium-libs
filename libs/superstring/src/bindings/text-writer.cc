@@ -1,90 +1,88 @@
 #include "text-writer.h"
+#include "addon-data.h"
+#include "string-conversion.h"
 
 using std::string;
 using std::move;
 using std::u16string;
-using namespace v8;
 
-void TextWriter::init(Local<Object> exports) {
-  Local<FunctionTemplate> constructor_template = Nan::New<FunctionTemplate>(construct);
-  constructor_template->SetClassName(Nan::New<String>("TextWriter").ToLocalChecked());
-  constructor_template->InstanceTemplate()->SetInternalFieldCount(1);
-  const auto &prototype_template = constructor_template->PrototypeTemplate();
-  Nan::SetTemplate(prototype_template, Nan::New("write").ToLocalChecked(), Nan::New<FunctionTemplate>(write), None);
-  Nan::SetTemplate(prototype_template, Nan::New("end").ToLocalChecked(), Nan::New<FunctionTemplate>(end), None);
-  Nan::Set(exports, Nan::New("TextWriter").ToLocalChecked(), Nan::GetFunction(constructor_template).ToLocalChecked());
-}
-
-TextWriter::TextWriter(EncodingConversion &&conversion) : conversion{move(conversion)} {}
-
-void TextWriter::construct(const Nan::FunctionCallbackInfo<Value> &info) {
-  Local<String> js_encoding_name;
-  if (!Nan::To<String>(info[0]).ToLocal(&js_encoding_name)) return;
-  Nan::Utf8String encoding_name(js_encoding_name);
-  auto conversion = transcoding_from(*encoding_name);
+static EncodingConversion conversion_from_js(const Napi::CallbackInfo &info) {
+  string encoding_name = info[0].ToString().Utf8Value();
+  auto conversion = transcoding_from(encoding_name.c_str());
   if (!conversion) {
-    Nan::ThrowError((string("Invalid encoding name: ") + *encoding_name).c_str());
-    return;
+    throw Napi::Error::New(info.Env(), string("Invalid encoding name: ") + encoding_name);
   }
-
-  TextWriter *wrapper = new TextWriter(move(*conversion));
-  wrapper->Wrap(info.This());
+  return std::move(*conversion);
 }
 
-void TextWriter::write(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto writer = Nan::ObjectWrap::Unwrap<TextWriter>(info.This());
+void TextWriter::init(Napi::Env env, Napi::Object exports) {
+  Napi::Function constructor = DefineClass(env, "TextWriter", {
+    InstanceMethod<&TextWriter::write>("write", napi_default_method),
+    InstanceMethod<&TextWriter::end>("end", napi_default_method),
+  });
+  addon_data(env)->text_writer_ctor = Napi::Persistent(constructor);
+  exports.Set("TextWriter", constructor);
+}
 
-  Local<String> js_chunk;
-  // PATCH(atomium): Nan::To<String> coerces a Buffer to a (UTF-8 decoded) string, so
-  // binary chunks never reached the encoding-aware branch below. Require a real string.
-  if (info[0]->IsString() && Nan::To<String>(info[0]).ToLocal(&js_chunk)) {
-    size_t size = writer->content.size();
-    writer->content.resize(size + js_chunk->Length());
-    // PATCH(atomium): String::Write/WriteOptions removed from V8; WriteV2 does not
-    // null-terminate (same as the old NO_NULL_TERMINATION).
-    js_chunk->WriteV2(
-      Isolate::GetCurrent(),
-      0,
-      js_chunk->Length(),
-      reinterpret_cast<uint16_t *>(&writer->content[0]) + size
-    );
-  } else if (info[0]->IsUint8Array()) {
-    auto *data = node::Buffer::Data(info[0]);
-    size_t length = node::Buffer::Length(info[0]);
-    if (!writer->leftover_bytes.empty()) {
-      writer->leftover_bytes.insert(
-        writer->leftover_bytes.end(),
-        data,
-        data + length
-      );
-      data = writer->leftover_bytes.data();
-      length = writer->leftover_bytes.size();
+TextWriter *TextWriter::from_js(Napi::Value value) {
+  Napi::Env env = value.Env();
+  if (!value.IsObject() ||
+      !value.As<Napi::Object>().InstanceOf(addon_data(env)->text_writer_ctor.Value())) {
+    throw Napi::TypeError::New(env, "Expected a TextWriter");
+  }
+  return Unwrap(value.As<Napi::Object>());
+}
+
+TextWriter::TextWriter(const Napi::CallbackInfo &info) :
+  Napi::ObjectWrap<TextWriter>(info),
+  conversion{conversion_from_js(info)} {}
+
+void TextWriter::write(const Napi::CallbackInfo &info) {
+  // Only real strings are treated as text; a Buffer must go through the
+  // encoding-aware branch below (coercing it to a string would decode it as UTF-8).
+  if (info[0].IsString()) {
+    Napi::String js_chunk = info[0].As<Napi::String>();
+    napi_env env = info.Env();
+    size_t length = 0;
+    napi_get_value_string_utf16(env, js_chunk, nullptr, 0, &length);
+
+    size_t size = content.size();
+    // Reserve room for the null terminator napi always writes, then drop it.
+    content.resize(size + length + 1);
+    size_t copied = 0;
+    napi_status status = napi_get_value_string_utf16(env, js_chunk, &content[size], length + 1, &copied);
+    content.resize(size + (status == napi_ok ? copied : 0));
+  } else if (is_uint8_array(info[0])) {
+    auto array = info[0].As<Napi::Uint8Array>();
+    const char *data = reinterpret_cast<const char *>(array.Data());
+    size_t length = array.ByteLength();
+    if (!leftover_bytes.empty()) {
+      leftover_bytes.insert(leftover_bytes.end(), data, data + length);
+      data = leftover_bytes.data();
+      length = leftover_bytes.size();
     }
-    size_t bytes_written = writer->conversion.decode(
-      writer->content,
-      data,
-      length
-    );
+    size_t bytes_written = conversion.decode(content, data, length);
     if (bytes_written < length) {
-      writer->leftover_bytes.assign(data + bytes_written, data + length);
+      // `data` may point into leftover_bytes itself: assign through a copy.
+      std::vector<char> remaining(data + bytes_written, data + length);
+      leftover_bytes = std::move(remaining);
     } else {
-      writer->leftover_bytes.clear();
+      leftover_bytes.clear();
     }
   }
 }
 
-void TextWriter::end(const Nan::FunctionCallbackInfo<Value> &info) {
-  auto writer = Nan::ObjectWrap::Unwrap<TextWriter>(info.This());
-  if (!writer->leftover_bytes.empty()) {
-    writer->conversion.decode(
-      writer->content,
-      writer->leftover_bytes.data(),
-      writer->leftover_bytes.size(),
+void TextWriter::end(const Napi::CallbackInfo &) {
+  if (!leftover_bytes.empty()) {
+    conversion.decode(
+      content,
+      leftover_bytes.data(),
+      leftover_bytes.size(),
       true
     );
   }
 }
 
 u16string TextWriter::get_text() {
-  return move(content);
+  return std::move(content);
 }

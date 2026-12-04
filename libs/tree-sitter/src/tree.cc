@@ -1,155 +1,141 @@
 #include "./tree.h"
 #include <string>
-#include <v8.h>
-#include <nan.h>
+#include "./addon.h"
 #include "./node.h"
-#include "./logger.h"
-#include "./util.h"
 #include "./conversions.h"
 
 namespace node_tree_sitter {
 
-using namespace v8;
 using node_methods::UnmarshalNodeId;
 
-Nan::Persistent<Function> Tree::constructor;
-Nan::Persistent<FunctionTemplate> Tree::constructor_template;
+static const napi_type_tag TREE_TYPE_TAG = {0x7f3a1c2e9b4d5a60, 0x91e2c4b7a8d30f15};
 
-void Tree::Init(Local<Object> exports) {
-  Local<FunctionTemplate> tpl = Nan::New<FunctionTemplate>(New);
-  tpl->InstanceTemplate()->SetInternalFieldCount(1);
-  Local<String> class_name = Nan::New("Tree").ToLocalChecked();
-  tpl->SetClassName(class_name);
-
-  FunctionPair methods[] = {
-    {"edit", Edit},
-    {"rootNode", RootNode},
-    {"printDotGraph", PrintDotGraph},
-    {"getChangedRanges", GetChangedRanges},
-    {"getEditedRange", GetEditedRange},
-    {"_cacheNode", CacheNode},
-    {"_cacheNodes", CacheNodes},
-  };
-
-  for (size_t i = 0; i < length_of_array(methods); i++) {
-    Nan::SetPrototypeMethod(tpl, methods[i].name, methods[i].callback);
-  }
-
-  Local<Function> ctor = Nan::GetFunction(tpl).ToLocalChecked();
-
-  constructor_template.Reset(tpl);
-  constructor.Reset(ctor);
-  Nan::Set(exports, class_name, ctor);
+void Tree::Init(Napi::Env env, Napi::Object exports) {
+  Napi::Function ctor = DefineClass(env, "Tree", {
+    InstanceMethod("edit", &Tree::Edit, kMethodAttributes),
+    InstanceMethod("rootNode", &Tree::RootNode, kMethodAttributes),
+    InstanceMethod("printDotGraph", &Tree::PrintDotGraph, kMethodAttributes),
+    InstanceMethod("getChangedRanges", &Tree::GetChangedRanges, kMethodAttributes),
+    InstanceMethod("getEditedRange", &Tree::GetEditedRange, kMethodAttributes),
+    InstanceMethod("_cacheNode", &Tree::CacheNode, kMethodAttributes),
+    InstanceMethod("_cacheNodes", &Tree::CacheNodes, kMethodAttributes),
+  });
+  GetAddonData(env)->tree_constructor = Napi::Persistent(ctor);
+  exports.Set("Tree", ctor);
 }
 
-Tree::Tree(TSTree *tree) : tree_(tree) {}
+Tree::Tree(const Napi::CallbackInfo &info) : Napi::ObjectWrap<Tree>(info), tree_(nullptr) {
+  if (info.Length() < 1 || !info[0].IsExternal()) {
+    throw Napi::TypeError::New(info.Env(), "Illegal constructor");
+  }
+  tree_ = info[0].As<Napi::External<TSTree>>().Data();
+  info.This().As<Napi::Object>().TypeTag(&TREE_TYPE_TAG);
+}
 
 Tree::~Tree() {
-  ts_tree_delete(tree_);
+  if (tree_) ts_tree_delete(tree_);
   for (auto &entry : cached_nodes_) {
     entry.second->tree = nullptr;
   }
 }
 
-Local<Value> Tree::NewInstance(TSTree *tree) {
-  if (tree) {
-    Local<Object> self;
-    MaybeLocal<Object> maybe_self = Nan::NewInstance(Nan::New(constructor));
-    if (maybe_self.ToLocal(&self)) {
-      (new Tree(tree))->Wrap(self);
-      return self;
-    }
+Napi::Value Tree::NewInstance(Napi::Env env, TSTree *tree) {
+  if (!tree) return env.Null();
+  Napi::Function ctor = GetAddonData(env)->tree_constructor.Value();
+  return ctor.New({Napi::External<TSTree>::New(env, tree)});
+}
+
+const Tree *Tree::UnwrapTree(Napi::Value value) {
+  if (!value.IsObject()) return nullptr;
+  Napi::Object object = value.As<Napi::Object>();
+  if (!object.CheckTypeTag(&TREE_TYPE_TAG)) return nullptr;
+  return Tree::Unwrap(object);
+}
+
+Napi::Value Tree::CachedNode(Napi::Env env, const void *id) const {
+  auto it = cached_nodes_.find(id);
+  if (it == cached_nodes_.end()) return Napi::Value();
+  napi_value result = nullptr;
+  napi_get_reference_value(env, it->second->node, &result);
+  if (!result) return Napi::Value();  // collected, finalizer not run yet
+  return Napi::Value(env, result);
+}
+
+static uint32_t ReadNumber(Napi::Value value, const char *name) {
+  try {
+    return ToUint32(value);
+  } catch (const Napi::Error &) {
+    throw Napi::TypeError::New(value.Env(), std::string(name) + " must be an integer");
   }
-  return Nan::Null();
 }
 
-const Tree *Tree::UnwrapTree(const Local<Value> &value) {
-  if (!value->IsObject()) return nullptr;
-  Local<Object> js_tree = Local<Object>::Cast(value);
-  if (!Nan::New(constructor_template)->HasInstance(js_tree)) return nullptr;
-  return ObjectWrap::Unwrap<Tree>(js_tree);
-}
-
-void Tree::New(const Nan::FunctionCallbackInfo<Value> &info) {}
-
-#define read_number_from_js(out, value, name)        \
-  maybe_number = Nan::To<uint32_t>(value);           \
-  if (maybe_number.IsNothing()) {                    \
-    Nan::ThrowTypeError(name " must be an integer"); \
-    return;                                          \
-  }                                                  \
-  *(out) = maybe_number.FromJust();
-
-#define read_byte_count_from_js(out, value, name)   \
-  read_number_from_js(out, value, name);            \
-  (*out) *= 2
-
-void Tree::Edit(const Nan::FunctionCallbackInfo<Value> &info) {
-  Tree *tree = ObjectWrap::Unwrap<Tree>(info.This());
+Napi::Value Tree::Edit(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
 
   TSInputEdit edit;
-  Nan::Maybe<uint32_t> maybe_number = Nan::Nothing<uint32_t>();
-  read_number_from_js(&edit.start_point.row, info[0], "startPosition.row");
-  read_byte_count_from_js(&edit.start_point.column, info[1], "startPosition.column");
-  read_number_from_js(&edit.old_end_point.row, info[2], "oldEndPosition.row");
-  read_byte_count_from_js(&edit.old_end_point.column, info[3], "oldEndPosition.column");
-  read_number_from_js(&edit.new_end_point.row, info[4], "newEndPosition.row");
-  read_byte_count_from_js(&edit.new_end_point.column, info[5], "newEndPosition.column");
-  read_byte_count_from_js(&edit.start_byte, info[6], "startIndex");
-  read_byte_count_from_js(&edit.old_end_byte, info[7], "oldEndIndex");
-  read_byte_count_from_js(&edit.new_end_byte, info[8], "newEndIndex");
+  edit.start_point.row = ReadNumber(info[0], "startPosition.row");
+  edit.start_point.column = ReadNumber(info[1], "startPosition.column") * 2;
+  edit.old_end_point.row = ReadNumber(info[2], "oldEndPosition.row");
+  edit.old_end_point.column = ReadNumber(info[3], "oldEndPosition.column") * 2;
+  edit.new_end_point.row = ReadNumber(info[4], "newEndPosition.row");
+  edit.new_end_point.column = ReadNumber(info[5], "newEndPosition.column") * 2;
+  edit.start_byte = ReadNumber(info[6], "startIndex") * 2;
+  edit.old_end_byte = ReadNumber(info[7], "oldEndIndex") * 2;
+  edit.new_end_byte = ReadNumber(info[8], "newEndIndex") * 2;
 
-  ts_tree_edit(tree->tree_, &edit);
+  ts_tree_edit(tree_, &edit);
 
-  for (auto &entry : tree->cached_nodes_) {
-    Local<Object> js_node = Nan::New(entry.second->node);
+  for (auto it = cached_nodes_.begin(); it != cached_nodes_.end();) {
+    Napi::Value value = CachedNode(env, it->first);
+    if (value.IsEmpty()) {
+      // Collected: detach (the pending finalizer frees the entry).
+      it->second->tree = nullptr;
+      it = cached_nodes_.erase(it);
+      continue;
+    }
+    Napi::Object js_node = value.As<Napi::Object>();
     TSNode node;
-    node.id = entry.first;
+    node.id = it->first;
+    node.tree = tree_;
     for (unsigned i = 0; i < 4; i++) {
-      Local<Value> node_field;
-      if (Nan::Get(js_node, i + 2).ToLocal(&node_field)) {
-        node.context[i] = Nan::To<uint32_t>(node_field).FromMaybe(0);
-      }
+      node.context[i] = ToUint32(js_node.Get(i + 2));
     }
 
     ts_node_edit(&node, &edit);
 
     for (unsigned i = 0; i < 4; i++) {
-      Nan::Set(js_node, i + 2, Nan::New(node.context[i]));
+      js_node.Set(i + 2, Napi::Number::New(env, node.context[i]));
     }
+    ++it;
   }
 
-  info.GetReturnValue().Set(info.This());
+  return info.This();
 }
 
-void Tree::RootNode(const Nan::FunctionCallbackInfo<Value> &info) {
-  Tree *tree = ObjectWrap::Unwrap<Tree>(info.This());
-  node_methods::MarshalNode(info, tree, ts_tree_root_node(tree->tree_));
+Napi::Value Tree::RootNode(const Napi::CallbackInfo &info) {
+  return node_methods::GetMarshalNode(info.Env(), this, ts_tree_root_node(tree_));
 }
 
-void Tree::GetChangedRanges(const Nan::FunctionCallbackInfo<Value> &info) {
-  const Tree *tree = ObjectWrap::Unwrap<Tree>(info.This());
+Napi::Value Tree::GetChangedRanges(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
   const Tree *other_tree = UnwrapTree(info[0]);
-  if (!other_tree) {
-    Nan::ThrowTypeError("Argument must be a tree");
-    return;
-  }
+  if (!other_tree) throw Napi::TypeError::New(env, "Argument must be a tree");
 
   uint32_t range_count;
-  TSRange *ranges = ts_tree_get_changed_ranges(tree->tree_, other_tree->tree_, &range_count);
+  TSRange *ranges = ts_tree_get_changed_ranges(tree_, other_tree->tree_, &range_count);
 
-  Local<Array> result = Nan::New<Array>();
+  Napi::Array result = Napi::Array::New(env, range_count);
   for (size_t i = 0; i < range_count; i++) {
-    Nan::Set(result, i, RangeToJS(ranges[i]));
+    result.Set(static_cast<uint32_t>(i), RangeToJS(env, ranges[i]));
   }
-
-  info.GetReturnValue().Set(result);
+  free(ranges);
+  return result;
 }
 
-void Tree::GetEditedRange(const Nan::FunctionCallbackInfo<Value> &info) {
-  Tree *tree = ObjectWrap::Unwrap<Tree>(info.This());
-  TSNode root = ts_tree_root_node(tree->tree_);
-  if (!ts_node_has_changes(root)) return;
+Napi::Value Tree::GetEditedRange(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  TSNode root = ts_tree_root_node(tree_);
+  if (!ts_node_has_changes(root)) return env.Undefined();
   TSRange result = {
     ts_node_start_point(root),
     ts_node_end_point(root),
@@ -191,63 +177,63 @@ void Tree::GetEditedRange(const Nan::FunctionCallbackInfo<Value> &info) {
   }
 
   ts_tree_cursor_delete(&cursor);
-  info.GetReturnValue().Set(RangeToJS(result));
+  return RangeToJS(env, result);
 }
 
-void Tree::PrintDotGraph(const Nan::FunctionCallbackInfo<Value> &info) {
-  Tree *tree = ObjectWrap::Unwrap<Tree>(info.This());
-  ts_tree_print_dot_graph(tree->tree_, stderr);
-  info.GetReturnValue().Set(info.This());
+Napi::Value Tree::PrintDotGraph(const Napi::CallbackInfo &info) {
+  ts_tree_print_dot_graph(tree_, stderr);
+  return info.This();
 }
 
-static void FinalizeNode(const v8::WeakCallbackInfo<Tree::NodeCacheEntry> &info) {
-  Tree::NodeCacheEntry *cache_entry = info.GetParameter();
-  assert(!cache_entry->node.IsEmpty());
-  cache_entry->node.Reset();
-  if (cache_entry->tree) {
-    assert(cache_entry->tree->cached_nodes_.count(cache_entry->key));
-    cache_entry->tree->cached_nodes_.erase(cache_entry->key);
+static void FinalizeNode(napi_env env, void *data, void *) {
+  Tree::NodeCacheEntry *entry = static_cast<Tree::NodeCacheEntry *>(data);
+  if (entry->node) napi_delete_reference(env, entry->node);
+  if (entry->tree) {
+    auto it = entry->tree->cached_nodes_.find(entry->key);
+    // The key may have been re-cached by a newer node object.
+    if (it != entry->tree->cached_nodes_.end() && it->second == entry) {
+      entry->tree->cached_nodes_.erase(it);
+    }
   }
-  delete cache_entry;
+  delete entry;
 }
 
-static void CacheNodeForTree(Tree *tree, Isolate *isolate, Local<Object> js_node) {
-  Local<Value> js_node_field1, js_node_field2;
-  if (!Nan::Get(js_node, 0).ToLocal(&js_node_field1)) return;
-  if (!Nan::Get(js_node, 1).ToLocal(&js_node_field2)) return;
-  uint32_t key_parts[2] = {
-    Nan::To<uint32_t>(js_node_field1).FromMaybe(0),
-    Nan::To<uint32_t>(js_node_field2).FromMaybe(0)
-  };
+static void CacheNodeForTree(Tree *tree, Napi::Env env, Napi::Object js_node) {
+  uint32_t key_parts[2] = {ToUint32(js_node.Get(0u)), ToUint32(js_node.Get(1u))};
   const void *key = UnmarshalNodeId(key_parts);
 
-  auto cache_entry = new Tree::NodeCacheEntry{tree, key, {}};
-  cache_entry->node.Reset(isolate, js_node);
-  cache_entry->node.SetWeak(cache_entry, &FinalizeNode, Nan::WeakCallbackType::kParameter);
+  auto existing = tree->cached_nodes_.find(key);
+  if (existing != tree->cached_nodes_.end()) {
+    existing->second->tree = nullptr;
+    tree->cached_nodes_.erase(existing);
+  }
 
-  assert(!tree->cached_nodes_.count(key));
-
-  tree->cached_nodes_[key] = cache_entry;
+  auto entry = new Tree::NodeCacheEntry{tree, key, nullptr};
+  // Weak (refcount 0) reference + finalizer: the entry dies with the JS node.
+  napi_status status = napi_add_finalizer(env, js_node, entry, FinalizeNode, nullptr, &entry->node);
+  if (status != napi_ok) {
+    delete entry;
+    return;
+  }
+  tree->cached_nodes_[key] = entry;
 }
 
-void Tree::CacheNode(const Nan::FunctionCallbackInfo<Value> &info) {
-  Tree *tree = ObjectWrap::Unwrap<Tree>(info.This());
-  Isolate *isolate = info.GetIsolate();
-  Local<Object> js_node = Local<Object>::Cast(info[0]);
-
-  CacheNodeForTree(tree, isolate, js_node);
+Napi::Value Tree::CacheNode(const Napi::CallbackInfo &info) {
+  if (!info[0].IsObject()) throw Napi::TypeError::New(info.Env(), "Argument must be a node");
+  CacheNodeForTree(this, info.Env(), info[0].As<Napi::Object>());
+  return info.Env().Undefined();
 }
 
-void Tree::CacheNodes(const Nan::FunctionCallbackInfo<Value> &info) {
-  Tree *tree = ObjectWrap::Unwrap<Tree>(info.This());
-  Isolate *isolate = info.GetIsolate();
-  Local<Array> js_nodes = Local<Array>::Cast(info[0]);
-  uint32_t length = js_nodes->Length();
+Napi::Value Tree::CacheNodes(const Napi::CallbackInfo &info) {
+  Napi::Env env = info.Env();
+  if (!info[0].IsArray()) throw Napi::TypeError::New(env, "Argument must be an array");
+  Napi::Array js_nodes = info[0].As<Napi::Array>();
+  uint32_t length = js_nodes.Length();
 
   for (uint32_t i = 0; i < length; i++) {
-    auto js_node = Local<Object>::Cast(Nan::Get(js_nodes, i).ToLocalChecked());
-    CacheNodeForTree(tree, isolate, js_node);
+    CacheNodeForTree(this, env, js_nodes.Get(i).As<Napi::Object>());
   }
+  return env.Undefined();
 }
 
 }  // namespace node_tree_sitter

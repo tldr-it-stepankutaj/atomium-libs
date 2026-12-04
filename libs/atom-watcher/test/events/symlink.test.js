@@ -1,3 +1,4 @@
+require('../global')
 const fs = require('fs-extra')
 
 const { Fixture } = require('../helper')
@@ -12,8 +13,8 @@ describe('watching beneath symlinked directories', function () {
     await fixture.log()
   })
 
-  afterEach(async function () {
-    await fixture.after(this.currentTest)
+  afterEach(async function (t) {
+    await fixture.after(t)
   })
 
   it('reports paths consistently with the argument to watchPath', async function () {
