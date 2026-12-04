@@ -1,6 +1,7 @@
 #ifndef PATCH_H_
 #define PATCH_H_
 
+#include <cstdint>
 #include "optional.h"
 #include "point.h"
 #include "serializer.h"

@@ -16,6 +16,12 @@
           'cflags': [
             '-w',
           ],
+          # GCC >= 14 turns these old-C diagnostics into hard errors (regparse.c callbacks)
+          'cflags_c': [
+            '-Wno-error=incompatible-pointer-types',
+            '-Wno-error=implicit-function-declaration',
+            '-Wno-error=int-conversion',
+          ],
         }],
       ],
       'direct_dependent_settings': {

@@ -1,6 +1,7 @@
 #ifndef SUPERSTRING_TEXT_BUFFER_H_
 #define SUPERSTRING_TEXT_BUFFER_H_
 
+#include <cstdint>
 #include <string>
 #include <vector>
 #include "text.h"

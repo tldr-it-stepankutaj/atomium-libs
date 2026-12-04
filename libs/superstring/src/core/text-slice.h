@@ -1,6 +1,7 @@
 #ifndef FLAT_TEXT_SLICE_H_
 #define FLAT_TEXT_SLICE_H_
 
+#include <cstdint>
 #include <vector>
 #include "point.h"
 #include "range.h"

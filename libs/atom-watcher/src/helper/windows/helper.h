@@ -17,12 +17,15 @@ Result<std::wstring> to_wchar(const std::string &in);
 Result<std::wstring> to_long_path(const std::wstring &short_path);
 
 template <class V = void *>
+Result<V> windows_error_result(const std::string &prefix, DWORD error_code);
+
+template <class V = void *>
 Result<V> windows_error_result(const std::string &prefix)
 {
   return windows_error_result<V>(prefix, GetLastError());
 }
 
-template <class V = void *>
+template <class V>
 Result<V> windows_error_result(const std::string &prefix, DWORD error_code)
 {
   LPVOID msg_buffer;

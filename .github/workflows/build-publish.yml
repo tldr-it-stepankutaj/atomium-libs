@@ -1,6 +1,7 @@
 name: build-publish
 
 # push / pull request : pack all libraries and compile the native ones (macOS, Linux, Windows)
+# push to main        : also publishes to GitHub Packages (npm)
 # tag v*              : additionally publishes dist/*.tgz as a GitHub Release
 #                       (git tag v1.0.0 && git push --tags)
 on:
@@ -40,6 +41,25 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: 26}
       - run: node script/build-native.js
+
+  github-packages:
+    # Publishes scoped copies (@<owner>/<name>) to GitHub Packages (npm.pkg.github.com).
+    # Versions that already exist are skipped: bump "version" to publish again.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          registry-url: https://npm.pkg.github.com
+      - run: node script/publish-github-packages.js
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

@@ -40,3 +40,14 @@ macOS arm64 only; Linux and Windows branches are NOT compiled/tested yet.
   - `lib/worker.js`: `ipc.sendTo` / `event.sender.sendTo` (removed in Electron) replaced by `managerWebContents.send`.
   - Needs the whole package unpacked from the asar (`script/lib/package-application.js`) and `@electron/remote` enabled for every web contents (`src/main-process/start.ts`).
 - `tree-view-0.229.1-atomium.1.tgz` (`atom/tree-view` @ bc42868): `fs.Stats` date fields (`atime`, `mtime`, ...) are prototype getters in Node >= 22, so `_.pick(stats, _.keys(stats))` dropped them and `.getTime()` threw. `lib/tree-view.coffee` and `lib/directory.js` read the dates from the original stats object.
+
+## Linux / Windows compile fixes (found by the CI native job)
+Verified: macOS arm64 (local), Linux (Debian trixie, GCC 14, arm64, in Docker, all 8 native libs).
+**Windows is verified only by CI** (cannot be built locally).
+- `libs/oniguruma/binding.gyp`: GCC >= 14 makes `-Wincompatible-pointer-types` etc. hard errors in the old C of
+  `regparse.c`; added `cflags_c: -Wno-error=incompatible-pointer-types / implicit-function-declaration / int-conversion` (linux).
+- `libs/superstring/src/core/{regex,patch,text,text-slice,text-buffer}.h`: added `#include <cstdint>` (`uint32_t` was undeclared with new libstdc++).
+- `libs/spellchecker/src/spellchecker_win.cc`: `std::wstring& wword = ToWString(word)` bound a temporary to a
+  non-const reference (MSVC C2440) -> `std::wstring wword`.
+- `libs/atom-watcher/src/helper/windows/helper.h`: the 1-argument `windows_error_result` called the 2-argument overload
+  declared after it (MSVC C2672); added a forward declaration with the default template argument.
