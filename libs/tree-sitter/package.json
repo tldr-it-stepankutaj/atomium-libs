@@ -1,0 +1,35 @@
+{
+  "name": "tree-sitter",
+  "version": "1.0.0",
+  "description": "Incremental parsers for node",
+  "author": "Max Brunsfeld",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "http://github.com/tree-sitter/node-tree-sitter.git"
+  },
+  "keywords": [
+    "parser",
+    "lexer"
+  ],
+  "main": "index.js",
+  "types": "tree-sitter.d.ts",
+  "dependencies": {
+    "nan": "^2.22.0"
+  },
+  "scripts": {
+    "install": "node-gyp rebuild",
+    "build": "node-gyp build"
+  },
+  "files": [
+    "index.js",
+    "tree-sitter.d.ts",
+    "binding.gyp",
+    "src",
+    "vendor/tree-sitter/lib",
+    "vendor/tree-sitter/LICENSE",
+    "vendor/superstring",
+    "LICENSE",
+    "README.md"
+  ]
+}

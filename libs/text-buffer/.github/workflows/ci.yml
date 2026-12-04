@@ -1,0 +1,18 @@
+name: CI
+
+on: [push, pull_request]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # Native dependencies are skipped: build and type check need only JS tooling.
+      # The Jasmine suite needs superstring/pathwatcher/fs-admin built for the
+      # target runtime (Electron) and is run locally with ELECTRON_BIN.
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - run: npm run typecheck

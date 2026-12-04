@@ -1,0 +1,60 @@
+{
+  "name": "text-buffer",
+  "version": "1.0.0",
+  "description": "A container for large mutable strings with annotated regions (Atomium fork of atom/text-buffer)",
+  "main": "./lib/text-buffer",
+  "scripts": {
+    "build": "node script/build.js",
+    "typecheck": "tsc --noEmit",
+    "test": "node script/test.js",
+    "bench": "npm run build && node benchmarks/index",
+    "prepare": "npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tldr-it-stepankutaj/atomium-text-buffer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/tldr-it-stepankutaj/atomium-text-buffer/issues"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "dedent": "^1.7.0",
+    "esbuild": "^0.28.0",
+    "fs-plus": "^3.1.1",
+    "jasmine": "^7.0.0",
+    "jasmine-core": "^7.0.0",
+    "json-diff": "^1.0.6",
+    "random-seed": "^0.3.0",
+    "regression": "^2.0.1",
+    "temp": "^0.9.4",
+    "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "delegato": "^1.0.0",
+    "diff": "^9.0.0",
+    "event-kit": "^2.5.3",
+    "fs-admin": "^0.20.0",
+    "grim": "^2.0.3",
+    "pathwatcher": "^8.1.2",
+    "superstring": "^2.4.4",
+    "underscore-plus": "^1.7.0",
+    "winattr": "^4.0.0"
+  },
+  "standard": {
+    "env": {
+      "atomtest": true,
+      "browser": true,
+      "jasmine": true,
+      "node": true
+    },
+    "globals": [
+      "atom",
+      "snapshotResult"
+    ]
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
