@@ -73,14 +73,14 @@ There are a few notable additional optimizations:
 
 ## How to keep this fork updated
 
-This project is a fork of https://github.com/facebook-atom/nuclide-prebuilt-libs/tree/master/fuzzy-native. Since the upstream project is located in a subfolder of another git repository, some extra steps need to be done in order to rebase new commits to this fork.
+This project is a fork of https://github.com/facebook-atomium/nuclide-prebuilt-libs/tree/master/fuzzy-native. Since the upstream project is located in a subfolder of another git repository, some extra steps need to be done in order to rebase new commits to this fork.
 
 This section describes the steps to follow each time we want to do that.
 
 First, add a git remote that points to the upstream repository on your local copy of the fork:
 
 ```sh
-$ git remote add nuclide-prebuilt-libs git@github.com:facebook-atom/nuclide-prebuilt-libs.git
+$ git remote add nuclide-prebuilt-libs git@github.com:facebook-atomium/nuclide-prebuilt-libs.git
 # Fetch the commits but ignore the tags.
 $ git fetch --no-tags nuclide-prebuilt-libs
 ```

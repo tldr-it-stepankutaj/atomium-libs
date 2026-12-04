@@ -28,7 +28,7 @@ describe("TextBuffer", function() {
   beforeEach(function() {
     temp.track();
     jasmine.addCustomEqualityTester(require("underscore-plus").isEqual);
-    // When running specs in Atom, setTimeout is spied on by default.
+    // When running specs in Atomium, setTimeout is spied on by default.
     return (typeof jasmine.useRealClock === 'function' ? jasmine.useRealClock() : undefined);
   });
 
@@ -83,7 +83,7 @@ describe("TextBuffer", function() {
   });
 
   describe("::destroy()", () => it("clears the buffer's state", function(done) {
-    const filePath = temp.openSync('atom').path;
+    const filePath = temp.openSync('atomium').path;
     buffer = new TextBuffer();
     buffer.setPath(filePath);
     buffer.append("a");
@@ -1817,7 +1817,7 @@ three\
   });
 
   describe("::onWillThrowWatchError", () => it("notifies observers when the file has a watch error", function() {
-    const filePath = temp.openSync('atom').path;
+    const filePath = temp.openSync('atomium').path;
     fs.writeFileSync(filePath, '');
 
     buffer = TextBuffer.loadSync(filePath);

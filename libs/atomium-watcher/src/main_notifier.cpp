@@ -11,7 +11,7 @@ MainNotifier::MainNotifier(Napi::Env env, std::function<void()> handler) : env{e
   // The JS function is never called: the handler runs from the call-js trampoline on the JS thread. A function must
   // still be supplied. It starts out ref'd; we un-ref it right away, and Hub re-refs it while work is outstanding.
   Napi::Function placeholder = Napi::Function::New(env, [](const Napi::CallbackInfo & /*info*/) {});
-  tsfn = Napi::ThreadSafeFunction::New(env, placeholder, "@atom/watcher:main-notifier", 0, 1);
+  tsfn = Napi::ThreadSafeFunction::New(env, placeholder, "@atomium/watcher:main-notifier", 0, 1);
   tsfn.Unref(env);
   referenced = false;
 }

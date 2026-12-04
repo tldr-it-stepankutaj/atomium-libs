@@ -31,7 +31,7 @@ describe('TextBuffer IO', () => {
 
   describe('.load', () => {
     it('resolves with a buffer containing the given file\'s text', async () => {
-      const filePath = temp.openSync('atom').path
+      const filePath = temp.openSync('atomium').path
       fs.writeFileSync(filePath, 'abc')
 
       buffer = await TextBuffer.load(filePath)
@@ -53,7 +53,7 @@ describe('TextBuffer IO', () => {
     it('rejects if the given path is a directory', async () => {
       let done
       const finished = new Promise(resolve => { done = resolve })
-      const dirPath = temp.mkdirSync('atom')
+      const dirPath = temp.mkdirSync('atomium')
       try {
         await TextBuffer.load(dirPath)
       } catch (error) {
@@ -78,7 +78,7 @@ describe('TextBuffer IO', () => {
 
     describe('when a custom File object is given in place of the file path', () => {
       it('loads the buffer using the file\'s createReadStream method', async () => {
-        const filePath = temp.openSync('atom').path
+        const filePath = temp.openSync('atomium').path
         fs.writeFileSync(filePath, 'abc\ndef')
 
         buffer = await TextBuffer.load(new ReverseCaseFile(filePath))
@@ -90,7 +90,7 @@ describe('TextBuffer IO', () => {
 
   describe('.loadSync', () => {
     it('returns a buffer containing the given file\'s text', () => {
-      const filePath = temp.openSync('atom').path
+      const filePath = temp.openSync('atomium').path
       fs.writeFileSync(filePath, 'abc')
 
       buffer = TextBuffer.loadSync(filePath)
@@ -104,7 +104,7 @@ describe('TextBuffer IO', () => {
     })
 
     it('throws EISDIR if the path is a directory', () => {
-      const dirPath = temp.mkdirSync('atom')
+      const dirPath = temp.mkdirSync('atomium')
       try {
         TextBuffer.loadSync(dirPath)
         expect('Did not fail with EISDIR').toBeUndefined()
@@ -127,7 +127,7 @@ describe('TextBuffer IO', () => {
     let filePath
 
     beforeEach(async () => {
-      filePath = temp.openSync('atom').path
+      filePath = temp.openSync('atomium').path
       fs.writeFileSync(filePath, 'abcdefg')
       buffer = await TextBuffer.load(filePath)
     })
@@ -526,7 +526,7 @@ describe('TextBuffer IO', () => {
     let filePath
 
     beforeEach(async () => {
-      filePath = temp.openSync('atom').path
+      filePath = temp.openSync('atomium').path
       fs.writeFileSync(filePath, 'a')
       buffer = await TextBuffer.load(filePath)
     })
@@ -535,7 +535,7 @@ describe('TextBuffer IO', () => {
       const didChangePathHandler = jasmine.createSpy('didChangePathHandler')
       buffer.onDidChangePath(didChangePathHandler)
 
-      const newPath = temp.openSync('atom').path
+      const newPath = temp.openSync('atomium').path
       buffer.setText('b')
       await buffer.saveAs(newPath)
       expect(fs.readFileSync(newPath, 'utf8')).toEqual('b')
@@ -543,7 +543,7 @@ describe('TextBuffer IO', () => {
     })
 
     it('can save to a file in a non-existent directory', async () => {
-      const directory = temp.mkdirSync('atom')
+      const directory = temp.mkdirSync('atomium')
       const newFilePath = path.join(directory, 'a', 'b', 'c', 'new-file')
 
       await buffer.saveAs(newFilePath)
@@ -555,7 +555,7 @@ describe('TextBuffer IO', () => {
       const didChangeHandler = jasmine.createSpy('didChangeHandler')
       buffer.onDidChange(didChangeHandler)
 
-      const newPath = temp.openSync('atom').path
+      const newPath = temp.openSync('atomium').path
       await buffer.saveAs(newPath)
       expect(didChangeHandler).not.toHaveBeenCalled()
 
@@ -574,7 +574,7 @@ describe('TextBuffer IO', () => {
 
   describe('.isModified', () => {
     beforeEach(async () => {
-      const filePath = temp.openSync('atom').path
+      const filePath = temp.openSync('atomium').path
       fs.writeFileSync(filePath, '')
       buffer = await TextBuffer.load(filePath)
     })
@@ -666,7 +666,7 @@ describe('TextBuffer IO', () => {
   describe('.serialize and .deserialize', () => {
     describe('when the disk contents have not changed since serialization', () => {
       it('restores the previous unsaved state of the buffer, along with its markers and history', async () => {
-        const filePath = temp.openSync('atom').path
+        const filePath = temp.openSync('atomium').path
         fs.writeFileSync(filePath, 'abc\ndef\n')
 
         buffer = await TextBuffer.load(filePath)
@@ -689,7 +689,7 @@ describe('TextBuffer IO', () => {
 
     describe('when the disk contents have changed since serialization', () => {
       it('loads the disk contents instead of the previous unsaved state', async () => {
-        const filePath = temp.openSync('atom').path
+        const filePath = temp.openSync('atomium').path
         fs.writeFileSync(filePath, 'abc\ndef\n')
 
         buffer = await TextBuffer.load(filePath)
@@ -807,7 +807,7 @@ describe('TextBuffer IO', () => {
     let filePath
 
     beforeEach(async () => {
-      filePath = temp.openSync('atom').path
+      filePath = temp.openSync('atomium').path
       fs.writeFileSync(filePath, 'abcde')
       buffer = await TextBuffer.load(filePath)
     })
@@ -1008,7 +1008,7 @@ describe('TextBuffer IO', () => {
       // and then performing the actual load.
       const originalLoad = buffer.buffer.load
       spyOn(NativeTextBuffer.prototype, 'load').and.callFake(function (pathToLoad, ...args) {
-        const pathToLoadCopy = temp.openSync('atom').path
+        const pathToLoadCopy = temp.openSync('atomium').path
         fs.writeFileSync(pathToLoadCopy, fs.readFileSync(pathToLoad))
         return timeoutPromise(buffer.fileChangeDelay + 100)
           .then(() => originalLoad.call(this, pathToLoadCopy, ...args))

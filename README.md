@@ -1,9 +1,9 @@
 # atomium-libs
 
-Node / native libraries that Atomium depends on and that are not Atom packages (they are consumed through
+Node / native libraries that Atomium depends on and that are not Atomium packages (they are consumed through
 `npm install`, not `apm install`). One folder per library in `libs/`:
 
-text-buffer, git-utils, oniguruma, superstring, spellchecker, tree-sitter, @atom/watcher, @atom/nsfw, @atom/fuzzy-native.
+text-buffer, git-utils, oniguruma, superstring, spellchecker, tree-sitter, @atomium/watcher, @atomium/nsfw, @atomium/fuzzy-native.
 
 The native ones are the patched copies from `atomium/vendor/*.tgz` (unpacked); see `PATCHES.md` and `notes/`.
 They were built for Electron 45 on macOS arm64 only. A pipeline that builds prebuilds for macOS, Linux and
@@ -21,6 +21,6 @@ Linux and Windows (Linux/Windows may fail, see `PATCHES.md`). Pushing a tag publ
 
 ## GitHub Packages (npm)
 Every push to `main` also publishes the libraries as `@tldr-it-stepankutaj/<name>` (e.g. `@tldr-it-stepankutaj/git-utils`,
-`@atom/watcher` -> `@tldr-it-stepankutaj/atom-watcher`). Consume them with an npm alias, e.g. in `package.json`:
+`@atomium/watcher` -> `@tldr-it-stepankutaj/atomium-watcher`). Consume them with an npm alias, e.g. in `package.json`:
 `"git-utils": "npm:@tldr-it-stepankutaj/git-utils@1.0.0"` plus `.npmrc`:
 `@tldr-it-stepankutaj:registry=https://npm.pkg.github.com`.

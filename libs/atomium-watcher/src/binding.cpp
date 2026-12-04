@@ -77,7 +77,7 @@ Napi::Value configure(const Napi::CallbackInfo &info)
 
   Hub *hub = Hub::get(env);
 
-  unique_ptr<AsyncCallback> callback(new AsyncCallback(env, "@atom/watcher:configure", require_function(info, 1, "configure() requires a callback function")));
+  unique_ptr<AsyncCallback> callback(new AsyncCallback(env, "@atomium/watcher:configure", require_function(info, 1, "configure() requires a callback function")));
   shared_ptr<AllCallback> all = AllCallback::create(env, move(callback));
 
   Result<> r = ok_result();
@@ -93,44 +93,44 @@ Napi::Value configure(const Napi::CallbackInfo &info)
   }
 
   if (worker_log_disable) {
-    r &= hub->disable_worker_log(all->create_callback("@atom/watcher:binding.configure.disable_worker_log"));
+    r &= hub->disable_worker_log(all->create_callback("@atomium/watcher:binding.configure.disable_worker_log"));
   } else if (!worker_log_file.empty()) {
     r &= hub->use_worker_log_file(
-      move(worker_log_file), all->create_callback("@atom/watcher:binding.configure.use_worker_log_file"));
+      move(worker_log_file), all->create_callback("@atomium/watcher:binding.configure.use_worker_log_file"));
   } else if (worker_log_stderr) {
     r &=
-      hub->use_worker_log_stderr(all->create_callback("@atom/watcher:binding.configure.use_worker_log_stderr"));
+      hub->use_worker_log_stderr(all->create_callback("@atomium/watcher:binding.configure.use_worker_log_stderr"));
   } else if (worker_log_stdout) {
     r &=
-      hub->use_worker_log_stdout(all->create_callback("@atom/watcher:binding.configure.use_worker_log_stdout"));
+      hub->use_worker_log_stdout(all->create_callback("@atomium/watcher:binding.configure.use_worker_log_stdout"));
   }
 
   if (worker_cache_size > 0) {
     r &= hub->worker_cache_size(
-      worker_cache_size, all->create_callback("@atom/watcher:binding.configure.worker_cache_size"));
+      worker_cache_size, all->create_callback("@atomium/watcher:binding.configure.worker_cache_size"));
   }
 
   if (polling_log_disable) {
-    r &= hub->disable_polling_log(all->create_callback("@atom/watcher:binding.configure.disable_polling_log"));
+    r &= hub->disable_polling_log(all->create_callback("@atomium/watcher:binding.configure.disable_polling_log"));
   } else if (!polling_log_file.empty()) {
     r &= hub->use_polling_log_file(
-      move(polling_log_file), all->create_callback("@atom/watcher:binding.configure.use_polling_log_file"));
+      move(polling_log_file), all->create_callback("@atomium/watcher:binding.configure.use_polling_log_file"));
   } else if (polling_log_stderr) {
     r &= hub->use_polling_log_stderr(
-      all->create_callback("@atom/watcher:binding.configure.use_polling_log_stderr"));
+      all->create_callback("@atomium/watcher:binding.configure.use_polling_log_stderr"));
   } else if (polling_log_stdout) {
     r &= hub->use_polling_log_stdout(
-      all->create_callback("@atom/watcher:binding.configure.use_polling_log_stdout"));
+      all->create_callback("@atomium/watcher:binding.configure.use_polling_log_stdout"));
   }
 
   if (polling_interval > 0) {
     r &= hub->set_polling_interval(
-      polling_interval, all->create_callback("@atom/watcher:binding.configure.set_polling_interval"));
+      polling_interval, all->create_callback("@atomium/watcher:binding.configure.set_polling_interval"));
   }
 
   if (polling_throttle > 0) {
     r &= hub->set_polling_throttle(
-      polling_throttle, all->create_callback("@atom/watcher:binding.configure.set_polling_throttle"));
+      polling_throttle, all->create_callback("@atomium/watcher:binding.configure.set_polling_throttle"));
   }
 
   all->set_result(move(r));
@@ -159,9 +159,9 @@ Napi::Value watch(const Napi::CallbackInfo &info)
   get_bool_option(options, "recursive", recursive);
 
   unique_ptr<AsyncCallback> ack_callback(new AsyncCallback(
-    env, "@atom/watcher:binding.watch.ack", require_function(info, 2, "watch() requires a function as argument three")));
+    env, "@atomium/watcher:binding.watch.ack", require_function(info, 2, "watch() requires a function as argument three")));
   unique_ptr<AsyncCallback> event_callback(new AsyncCallback(
-    env, "@atom/watcher:binding.watch.event", require_function(info, 3, "watch() requires a function as argument four")));
+    env, "@atomium/watcher:binding.watch.event", require_function(info, 3, "watch() requires a function as argument four")));
 
   Result<> r = Hub::get(env)->watch(move(root_str), poll, recursive, move(ack_callback), move(event_callback));
   if (r.is_error()) {
@@ -184,7 +184,7 @@ Napi::Value unwatch(const Napi::CallbackInfo &info)
   auto channel_id = static_cast<ChannelID>(info[0].As<Napi::Number>().Uint32Value());
 
   unique_ptr<AsyncCallback> ack_callback(new AsyncCallback(
-    env, "@atom/watcher:binding.unwatch", require_function(info, 1, "unwatch() requires a function as argument two")));
+    env, "@atomium/watcher:binding.unwatch", require_function(info, 1, "unwatch() requires a function as argument two")));
 
   Result<> r = Hub::get(env)->unwatch(channel_id, move(ack_callback));
   if (r.is_error()) {
@@ -198,7 +198,7 @@ Napi::Value status(const Napi::CallbackInfo &info)
   Napi::Env env = info.Env();
 
   unique_ptr<AsyncCallback> callback(new AsyncCallback(
-    env, "@atom/watcher:binding.status", require_function(info, 0, "status() requires a callback function")));
+    env, "@atomium/watcher:binding.status", require_function(info, 0, "status() requires a callback function")));
   Hub::get(env)->status(move(callback));
   return env.Undefined();
 }

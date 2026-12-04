@@ -14,7 +14,7 @@ const { log } = require('./logger')
 // subscriptions.
 //
 // ```js
-// const {watchPath} = require('@atom/watcher')
+// const {watchPath} = require('@atomium/watcher')
 //
 // const disposable = await watchPath('/var/log', {}, events => {
 //   console.log(`Received batch of ${events.length} events.`)
@@ -128,7 +128,7 @@ class PathWatcher {
   // PathWatchers acquired through `watchPath` are already started.
   //
   // ```js
-  // const {watchPath} = require('@atom/watcher')
+  // const {watchPath} = require('@atomium/watcher')
   // const ROOT = path.join(__dirname, 'fixtures')
   // const FILE = path.join(ROOT, 'filename.txt')
   //

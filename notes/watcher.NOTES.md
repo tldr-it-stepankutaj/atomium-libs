@@ -1,4 +1,4 @@
-# @atom/watcher 1.3.5 -> atomium.1 (Electron 45.6.0)
+# @atomium/watcher 1.3.5 -> atomium.1 (Electron 45.6.0)
 
 Nothing is vendored: nan was a plain dependency, and there are no submodules.
 
@@ -11,7 +11,7 @@ Nothing is vendored: nan was a plain dependency, and there are no submodules.
 - The JS API is unchanged.
 
 ## Verification
-- `npm pack` -> atom-watcher-1.3.5-atomium.1.tgz (137 files, no build output).
+- `npm pack` -> atomium-watcher-1.3.5-atomium.1.tgz (137 files, no build output).
 - Fresh project, `npm install file:...tgz` with npm_config_runtime=electron, target=45.6.0, disturl, arch=arm64: the install script built watcher.node.
 - Run under ELECTRON_RUN_AS_NODE with a temp dir and `watchPath(dir, {recursive:true})`:
   - created, modified and renamed (with oldPath) events arrived.

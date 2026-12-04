@@ -21,5 +21,5 @@ unique_ptr<AsyncCallback> noop_callback(Napi::Env env)
   Napi::HandleScope scope(env);
 
   Napi::Function wrapper = Napi::Function::New(env, [](const Napi::CallbackInfo & /*info*/) {});
-  return unique_ptr<AsyncCallback>(new AsyncCallback(env, "@atom/watcher:noop", wrapper));
+  return unique_ptr<AsyncCallback>(new AsyncCallback(env, "@atomium/watcher:noop", wrapper));
 }

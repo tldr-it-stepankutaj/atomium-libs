@@ -82,7 +82,7 @@ Result<> Hub::unwatch(ChannelID channel_id, unique_ptr<AsyncCallback> &&ack_call
 
   Result<> r = ok_result();
   r &= send_command(
-    worker_thread, CommandPayloadBuilder::remove(channel_id), all->create_callback("@atom/watcher:hub.unwatch.worker"));
+    worker_thread, CommandPayloadBuilder::remove(channel_id), all->create_callback("@atomium/watcher:hub.unwatch.worker"));
   r &= send_command(polling_thread,
     CommandPayloadBuilder::remove(channel_id),
     all->create_callback("@atom/worker:hub.unwatch.polling"));

@@ -1,6 +1,6 @@
-# @atom/fuzzy-native 1.2.1-atomium.1 (Electron 45.6.0, macOS arm64)
+# @atomium/fuzzy-native 1.2.1-atomium.1 (Electron 45.6.0, macOS arm64)
 
-Tarball: atom-fuzzy-native-1.2.1-atomium.1.tgz (name/version unchanged; API unchanged).
+Tarball: atomium-fuzzy-native-1.2.1-atomium.1.tgz (name/version unchanged; API unchanged).
 
 ## Changes
 - binding.gyp: -std=c++17 -> c++20 (cflags_cc on Linux, OTHER_CPLUSPLUSFLAGS + CLANG_CXX_LANGUAGE_STANDARD on mac, `/std:c++20` via msvs_settings on Windows). Why: V8 15 headers need C++20. macOS MACOSX_DEPLOYMENT_TARGET 10.7 -> 12.0 (libc++ C++20 / Electron 45 minimum).

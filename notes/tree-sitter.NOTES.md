@@ -1,4 +1,4 @@
-# tree-sitter 0.17.1-atomium.1 (Atom fork DeeDeeG/node-tree-sitter @ bb298eaa)
+# tree-sitter 0.17.1-atomium.1 (Atomium fork DeeDeeG/node-tree-sitter @ bb298eaa)
 
 Tarball: `tree-sitter-0.17.1-atomium.1.tgz` (name `tree-sitter`, version stays 0.17.1; the vendored C core is included, no submodule/git needed).
 

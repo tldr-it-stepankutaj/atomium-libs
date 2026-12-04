@@ -50,7 +50,7 @@
       "node": true
     },
     "globals": [
-      "atom",
+      "atomium",
       "snapshotResult"
     ]
   },

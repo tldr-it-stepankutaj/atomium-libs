@@ -11,7 +11,7 @@
   "bugs": {
     "url": "https://github.com/atom/node-spellchecker/issues"
   },
-  "homepage": "http://atom.github.io/node-spellchecker",
+  "homepage": "http://atomium.github.io/node-spellchecker",
   "scripts": {
     "build": "prebuildify --napi --strip",
     "build:dev": "node-gyp rebuild",

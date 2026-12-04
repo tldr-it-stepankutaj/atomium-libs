@@ -21,7 +21,7 @@ const { configure, status, DISABLE, STDERR, STDOUT } = require('./binding')
 // is a {Disposable}, so they can be managed by a {CompositeDisposable} if desired.
 //
 // ```js
-// const {watchPath} = require('@atom/watcher')
+// const {watchPath} = require('@atomium/watcher')
 //
 // const disposable = await watchPath('/var/log', {}, events => {
 //   console.log(`Received batch of ${events.length} events.`)

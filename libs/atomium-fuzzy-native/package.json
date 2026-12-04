@@ -1,5 +1,5 @@
 {
-  "name": "@atom/fuzzy-native",
+  "name": "@atomium/fuzzy-native",
   "version": "1.0.0",
   "description": "Native C++ implementation of a fuzzy string matcher.",
   "main": "lib/main.js",

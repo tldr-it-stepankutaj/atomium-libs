@@ -22,8 +22,8 @@ class Checkpoint {
     this.snapshot = snapshot;
     this.isBarrier = isBarrier;
     if (this.snapshot == null) {
-      if (global.atom != null) {
-        global.atom.assert(false, "Checkpoint created without snapshot");
+      if (global.atomium != null) {
+        global.atomium.assert(false, "Checkpoint created without snapshot");
       }
       this.snapshot = {};
     }

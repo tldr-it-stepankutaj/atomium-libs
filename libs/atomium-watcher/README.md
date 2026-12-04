@@ -1,12 +1,12 @@
-# Atom Filesystem Watcher
+# Atomium Filesystem Watcher
 
-[![Greenkeeper badge](https://badges.greenkeeper.io/atom/watcher.svg)](https://greenkeeper.io/)
+[![Greenkeeper badge](https://badges.greenkeeper.io/atomium/watcher.svg)](https://greenkeeper.io/)
 
 | Linux | Windows | MacOS |
 |:------|:-------:|------:|
-| [![Build Status](https://travis-ci.org/atom/watcher.svg?branch=master)](https://travis-ci.org/atom/watcher) | [![Build status](https://ci.appveyor.com/api/projects/status/xgm4eg6hbj53cpkl/branch/master?svg=true)](https://ci.appveyor.com/project/Atom/watcher/branch/master) | [![CircleCI](https://circleci.com/gh/atom/watcher/tree/master.svg?style=svg)](https://circleci.com/gh/atom/watcher/tree/master) |
+| [![Build Status](https://travis-ci.org/atomium/watcher.svg?branch=master)](https://travis-ci.org/atomium/watcher) | [![Build status](https://ci.appveyor.com/api/projects/status/xgm4eg6hbj53cpkl/branch/master?svg=true)](https://ci.appveyor.com/project/Atomium/watcher/branch/master) | [![CircleCI](https://circleci.com/gh/atomium/watcher/tree/master.svg?style=svg)](https://circleci.com/gh/atomium/watcher/tree/master) |
 
-**@atom/watcher** is a filesystem watching library for Node.js built to power [Atom](https://atom.io). It prioritizes:
+**@atomium/watcher** is a filesystem watching library for Node.js built to power [Atomium](https://atomium.app). It prioritizes:
 
 * **High fidelity** to the native filesystem watching system calls provided by each operating system.
 * **Graceful degredation** to polling when native events are unavailable.
@@ -16,10 +16,10 @@
 
 ## Installation
 
-@atom/watcher is developed against Node.js 8, but it should work with any Node.js version that supports `async`/`await`. Your system must be able to [build native Node.js modules](https://github.com/nodejs/node-gyp#installation). @atom/watcher supports [MacOS](./docs/macos.md) _(>= MacOS 10.7)_, [Windows](./docs/windows.md) _(>= Windows XP, >= Windows Server 2003)_, and [Linux](./docs/linux.md) _(kernel >= 2.6.27, glibc >= 2.9 :point_right: Ubuntu >= 10.04, Debian >= 6, RHEL >= 6)_.
+@atomium/watcher is developed against Node.js 8, but it should work with any Node.js version that supports `async`/`await`. Your system must be able to [build native Node.js modules](https://github.com/nodejs/node-gyp#installation). @atomium/watcher supports [MacOS](./docs/macos.md) _(>= MacOS 10.7)_, [Windows](./docs/windows.md) _(>= Windows XP, >= Windows Server 2003)_, and [Linux](./docs/linux.md) _(kernel >= 2.6.27, glibc >= 2.9 :point_right: Ubuntu >= 10.04, Debian >= 6, RHEL >= 6)_.
 
 ```bash
-$ npm install @atom/watcher
+$ npm install @atomium/watcher
 ```
 
 ## Use
@@ -27,7 +27,7 @@ $ npm install @atom/watcher
 To be notified when any filesystem event occurs beneath `/var/log`:
 
 ```js
-const watcher = require('@atom/watcher')
+const watcher = require('@atomium/watcher')
 
 // Invoke a callback with each filesystem event that occurs beneath a specified path.
 const w = await watcher.watchPath('/var/log', {}, events => {
@@ -63,7 +63,7 @@ w.dispose()
 Tweak package-global settings. This method may be called even after watchers have been started. The `Promise` it returns resolves when all changed settings have taken effect. All configuration settings are optional. Omitted keys are left unchanged.
 
 ```js
-const watcher = require('@atom/watcher')
+const watcher = require('@atomium/watcher')
 
 await watcher.configure({
   jsLog: watcher.STDOUT,
@@ -99,7 +99,7 @@ await watcher.configure({
 Invoke a callback with each batch of filesystem events that occur beneath a specified directory.
 
 ```js
-const {watchPath} = require('@atom/watcher')
+const {watchPath} = require('@atomium/watcher')
 const watcher = await watchPath('/var/log', {recursive: true}, (events) => {
   // ...
 })
@@ -129,7 +129,7 @@ _:spiral_notepad: When writing tests against code that uses `watchPath`, note th
 Invoke a callback with any errors that occur after the watcher has been installed successfully.
 
 ```js
-const {watchPath} = require('@atom/watcher')
+const {watchPath} = require('@atomium/watcher')
 const watcher = await watchPath('/var/log', {}, () => {})
 
 const disposable = watcher.onDidError(err => {
@@ -148,7 +148,7 @@ The `callback` argument will be invoked with an `Error` with a stack trace that 
 Release an event subscription. The event callback associated with this `PathWatcher` will not be called after the watcher has been disposed, synchronously. Note that the native resources or polling root used to feed events to this watcher may remain, if another active `PathWatcher` is consuming events from it, and even if they are freed as a result of this disposal they will be freed asynchronously.
 
 ```js
-const {watchPath} = require('@atom/watcher')
+const {watchPath} = require('@atomium/watcher')
 const watcher = await watchPath('/var/log', {}, () => {})
 
 //
@@ -167,7 +167,7 @@ Logging may also be configured by setting environment variables. Each of these m
 
 ## CLI
 
-It's possible to call `@atom/watcher` from the command-line, like this:
+It's possible to call `@atomium/watcher` from the command-line, like this:
 
 ```sh
 $ watcher /path/to/watch

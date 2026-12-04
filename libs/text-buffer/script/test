@@ -24,7 +24,7 @@ if (argv.rebuild) {
     env = Object.assign({}, process.env, {
       npm_config_runtime: 'electron',
       npm_config_target: electronVersion,
-      npm_config_disturl: 'https://atom.io/download/atom-shell'
+      npm_config_disturl: 'https://atomium.app/download/atom-shell'
     })
     console.log(`Rebuilding native modules against Electron ${electronVersion}`)
   } else {

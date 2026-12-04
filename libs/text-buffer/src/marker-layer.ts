@@ -209,7 +209,7 @@ module.exports =
     return result.sort((a, b) => a.compare(b));
   }
 
-  // Public: Get the role of the marker layer e.g. `atom.selection`.
+  // Public: Get the role of the marker layer e.g. `atomium.selection`.
   //
   // Returns a {String}.
   getRole() {

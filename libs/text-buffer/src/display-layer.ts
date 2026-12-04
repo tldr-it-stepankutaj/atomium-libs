@@ -349,8 +349,8 @@ class DisplayLayer {
     }
     const bufferPosition = this.translateScreenPositionWithSpatialIndex(screenPosition, clipDirection, skipSoftWrapIndentation)
 
-    if (global.atom && bufferPosition.row >= this.buffer.getLineCount()) {
-      global.atom.assert(false, 'Invalid translated buffer row', {
+    if (global.atomium && bufferPosition.row >= this.buffer.getLineCount()) {
+      global.atomium.assert(false, 'Invalid translated buffer row', {
         bufferPosition, bufferLineCount: this.buffer.getLineCount()
       })
       return this.buffer.getEndPosition()

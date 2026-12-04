@@ -20,7 +20,7 @@
   "bugs": {
     "url": "https://github.com/atom/git-utils/issues"
   },
-  "homepage": "http://atom.github.io/git-utils",
+  "homepage": "http://atomium.github.io/git-utils",
   "keywords": [
     "git",
     "libgit2",

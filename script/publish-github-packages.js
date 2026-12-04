@@ -3,9 +3,9 @@
 //
 //   node script/publish-github-packages.js [--dry-run] [name...]
 //
-// GitHub Packages only accepts scoped names (@<owner>/<name>), but Atom identifies packages by their plain
+// GitHub Packages only accepts scoped names (@<owner>/<name>), but Atomium identifies packages by their plain
 // folder/package name (tree-view, one-dark-ui). So the source stays unscoped and a copy with the scoped name is
-// published:  tree-view -> @<owner>/tree-view,  @atom/watcher -> @<owner>/atom-watcher.
+// published:  tree-view -> @<owner>/tree-view,  @atomium/watcher -> @<owner>/atomium-watcher.
 // Owner: GITHUB_REPOSITORY_OWNER (set in Actions). Auth: NODE_AUTH_TOKEN (Actions: ${{ github.token }}).
 // Versions that already exist are skipped, so it is safe to run on every push.
 const fs = require('fs');

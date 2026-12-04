@@ -1,8 +1,8 @@
 # So you want to help out
 
-First of all: Thank you! Shipping complicated native code into Atom is risky, and every bug we find now saves scores of Atom users from unceremonious crashes or lock-ups. I'm going to be working on some more intensive randomized testing soon, but having multiple pairs of eyes on this is critical to avoid the pitfalls of "works on my machine" syndrome.
+First of all: Thank you! Shipping complicated native code into Atomium is risky, and every bug we find now saves scores of Atomium users from unceremonious crashes or lock-ups. I'm going to be working on some more intensive randomized testing soon, but having multiple pairs of eyes on this is critical to avoid the pitfalls of "works on my machine" syndrome.
 
-I've written a quick Swiss-army-knife utility to exercise @atom/watcher and compare it to other watching libraries at [@smashwilson/watcher-stress](https://github.com/smashwilson/watcher-stress). You can clone it and run it from that repository:
+I've written a quick Swiss-army-knife utility to exercise @atomium/watcher and compare it to other watching libraries at [@smashwilson/watcher-stress](https://github.com/smashwilson/watcher-stress). You can clone it and run it from that repository:
 
 ```bash
 $ git clone git@github.com:smashwilson/watcher-stress.git
@@ -73,7 +73,7 @@ $ mkdir ~/watcher-logs
 
 * **Try the CLI or stress-tests against different filesystems.**
 
-  If you have access to any sort of non-standard filesystem, I'd love to make sure that @atom/watcher can handle it properly. Specifically, I'm interested in our behaviour on:
+  If you have access to any sort of non-standard filesystem, I'd love to make sure that @atomium/watcher can handle it properly. Specifically, I'm interested in our behaviour on:
 
   * Network drives on any kind: NAS, Samba shares of various versions
   * FUSE filesystems like `sshfs` or `s3fs`.
@@ -140,4 +140,4 @@ In rough order of urgency:
 
 5. **Sustained high CPU usage.** The stress-tests _will_ churn your CPU and disk fairly heavily (because they're stress-tests) but the CLI should not. You may notice brief CLI CPU usage spikes if you clone a large git repository or unpack a big tarball, but if usage stays high or spikes when you aren't doing anything, that's a problem.
 
-6. **Incorrect events.** If you happen to notice @atom/watcher emitting events that don't match what you were actually doing, please let me know. (This is especially likely to happen on MacOS, as FSEvents needs the most heuristics to interpret.)
+6. **Incorrect events.** If you happen to notice @atomium/watcher emitting events that don't match what you were actually doing, please let me know. (This is especially likely to happen on MacOS, as FSEvents needs the most heuristics to interpret.)
