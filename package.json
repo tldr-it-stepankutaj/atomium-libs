@@ -19,6 +19,10 @@
   },
   "allowScripts": {
     "fs-admin@0.20.0": true,
-    "pathwatcher@8.1.2": true
+    "pathwatcher@8.1.2": true,
+    "es5-ext": false
+  },
+  "overrides": {
+    "rimraf": "^6.1.4"
   }
 }
