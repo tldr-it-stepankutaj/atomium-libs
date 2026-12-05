@@ -1,5 +1,5 @@
 {
-  "name": "text-buffer",
+  "name": "atomium-text-buffer",
   "version": "1.0.0",
   "description": "A container for large mutable strings with annotated regions (Atomium fork of atom/text-buffer)",
   "main": "./lib/text-buffer",
@@ -37,7 +37,7 @@
     "fs-admin": "^0.20.0",
     "grim": "^2.0.3",
     "pathwatcher": "^8.1.2",
-    "superstring": "https://github.com/tldr-it-stepankutaj/atomium-libs/releases/download/v1.0.4/superstring-1.0.0.tgz",
+    "superstring": "npm:@tldr-it-stepankutaj/atomium-superstring@1.0.0",
     "underscore-plus": "^1.7.0",
     "winattr": "^4.0.0"
   },

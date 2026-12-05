@@ -1,6 +1,6 @@
 {
   "main": "./src/oniguruma.js",
-  "name": "oniguruma",
+  "name": "atomium-oniguruma",
   "description": "oniguruma regular expression library",
   "version": "1.0.0",
   "repository": {

@@ -1,5 +1,5 @@
 {
-  "name": "superstring",
+  "name": "atomium-superstring",
   "version": "1.0.0",
   "description": "A data structure to efficiently represent the results of applying patches.",
   "main": "./lib/main.js",

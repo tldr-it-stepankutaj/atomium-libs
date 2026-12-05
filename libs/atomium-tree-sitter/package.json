@@ -1,5 +1,5 @@
 {
-  "name": "tree-sitter",
+  "name": "atomium-tree-sitter",
   "version": "1.0.0",
   "description": "Incremental parsers for node",
   "author": "Max Brunsfeld",
