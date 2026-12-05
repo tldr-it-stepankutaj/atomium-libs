@@ -22,7 +22,13 @@ const quiet = !process.env.NATIVE_WARNINGS;
 const env = {...process.env};
 if (quiet) {
   env.npm_config_loglevel = 'error'; // no "npm warn deprecated" noise from old dev deps
-  if (process.platform === 'win32') env.CL = `${env.CL || ''} /w`.trim();
+  // CL is read *before* the command line, so the /W3 that some binding.gyp files set would win over /w;
+  // _CL_ is appended *after* it, so /w (no warnings) always wins. /nologo drops the banner.
+  if (process.platform === 'win32') {
+    env.CL = `${env.CL || ''} /w`.trim();
+    env._CL_ = `${env._CL_ || ''} /w /nologo`.trim();
+    env._LINK_ = `${env._LINK_ || ''} /ignore:4099 /ignore:4098 /ignore:4217 /ignore:4286 /ignore:4197`.trim();
+  }
   else {
     env.CFLAGS = `${env.CFLAGS || ''} -w`.trim();
     env.CXXFLAGS = `${env.CXXFLAGS || ''} -w`.trim();
