@@ -1,6 +1,6 @@
 {
   "name": "atomium-text-buffer",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "A container for large mutable strings with annotated regions (Atomium fork of atom/text-buffer)",
   "author": {
     "name": "Stepan Kutaj",

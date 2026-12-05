@@ -9,7 +9,7 @@ Node / native libraries that Atomium depends on and that are not Atomium package
 
 `atomium-text-buffer`, `atomium-git-utils`, `atomium-oniguruma`, `atomium-superstring`, `atomium-spellchecker`, `atomium-tree-sitter`,
 `atomium-watcher` (`@atomium/watcher`), `atomium-nsfw` (`@atomium/nsfw`), `atomium-fuzzy-native` (`@atomium/fuzzy-native`).
-Atomium installs them under their old names through npm aliases (`"oniguruma": "npm:@tldr-it-stepankutaj/atomium-oniguruma@1.0.0"`), because
+Atomium installs them under their old names through npm aliases (`"oniguruma": "npm:@tldr-it-stepankutaj/atomium-oniguruma@1.0.1"`), because
 third-party packages `require('oniguruma')`, `require('text-buffer')`, ...
 
 The native ones are the patched copies from `atomium/vendor/*.tgz` (unpacked); see `PATCHES.md` and `notes/`.
@@ -24,10 +24,10 @@ The CI (`build-publish.yml`) compiles them for macOS, Linux and Windows; the Lin
 `.github/workflows/build-publish.yml`: every push/PR to `main` packs the libs and compiles the native ones on macOS,
 Linux and Windows (Linux/Windows may fail, see `PATCHES.md`). Pushing a tag publishes the tarballs as a GitHub Release:
 
-    git tag v1.0.0 && git push --tags
+    git tag v1.0.1 && git push --tags
 
 ## GitHub Packages (npm)
 Every push to `main` also publishes the libraries as `@tldr-it-stepankutaj/atomium-<name>` (e.g. `@tldr-it-stepankutaj/atomium-git-utils`,
 `@atomium/watcher` -> `@tldr-it-stepankutaj/atomium-watcher`). Consume them with an npm alias, e.g. in `package.json`:
-`"git-utils": "npm:@tldr-it-stepankutaj/atomium-git-utils@1.0.0"` plus `.npmrc`:
+`"git-utils": "npm:@tldr-it-stepankutaj/atomium-git-utils@1.0.1"` plus `.npmrc`:
 `@tldr-it-stepankutaj:registry=https://npm.pkg.github.com`.

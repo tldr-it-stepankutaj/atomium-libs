@@ -1,7 +1,7 @@
 {
   "name": "atomium-libs",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/tldr-it-stepankutaj/atomium-libs.git"

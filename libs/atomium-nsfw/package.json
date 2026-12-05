@@ -1,6 +1,6 @@
 {
   "name": "@atomium/nsfw",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "A simple file watcher for Node",
   "main": "lib/src/index.js",
   "scripts": {
