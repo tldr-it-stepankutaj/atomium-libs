@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../src/null-language-mode.ts"],
+  "sourcesContent": ["// @ts-nocheck\nconst {Disposable} = require('event-kit')\nconst Point = require('./point')\n\nconst EMPTY = []\n\nmodule.exports =\nclass NullLanguageMode {\n  bufferDidChange () {}\n  bufferDidFinishTransaction () {}\n  buildHighlightIterator () { return new NullHighlightIterator() }\n  onDidChangeHighlighting () { return new Disposable(() => {}) }\n  getLanguageId () { return null }\n}\n\nclass NullHighlightIterator {\n  seek (position) { return EMPTY }\n  moveToSuccessor () { return false }\n  getPosition () { return Point.INFINITY }\n  getCloseTags () { return EMPTY }\n  getOpenTags () { return EMPTY }\n}\n"],
+  "mappings": "AACA,MAAM,EAAC,WAAU,IAAI,QAAQ,WAAW;AACxC,MAAM,QAAQ,QAAQ,SAAS;AAE/B,MAAM,QAAQ,CAAC;AAEf,OAAO,UACP,MAAM,iBAAiB;AAAA,EACrB,kBAAmB;AAAA,EAAC;AAAA,EACpB,6BAA8B;AAAA,EAAC;AAAA,EAC/B,yBAA0B;AAAE,WAAO,IAAI,sBAAsB;AAAA,EAAE;AAAA,EAC/D,0BAA2B;AAAE,WAAO,IAAI,WAAW,MAAM;AAAA,IAAC,CAAC;AAAA,EAAE;AAAA,EAC7D,gBAAiB;AAAE,WAAO;AAAA,EAAK;AACjC;AAEA,MAAM,sBAAsB;AAAA,EAC1B,KAAM,UAAU;AAAE,WAAO;AAAA,EAAM;AAAA,EAC/B,kBAAmB;AAAE,WAAO;AAAA,EAAM;AAAA,EAClC,cAAe;AAAE,WAAO,MAAM;AAAA,EAAS;AAAA,EACvC,eAAgB;AAAE,WAAO;AAAA,EAAM;AAAA,EAC/B,cAAe;AAAE,WAAO;AAAA,EAAM;AAChC;",
+  "names": []
+}

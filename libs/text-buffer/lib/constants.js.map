@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../src/constants.ts"],
+  "sourcesContent": ["// @ts-nocheck\nexports.MAX_BUILT_IN_SCOPE_ID = 256\n"],
+  "mappings": "AACA,QAAQ,wBAAwB;",
+  "names": []
+}

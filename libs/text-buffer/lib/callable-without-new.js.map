@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../src/callable-without-new.ts"],
+  "sourcesContent": ["// @ts-nocheck\n// CoffeeScript 1 classes could be called without `new`, and `Point` and `Range`\n// are used that way throughout Atom's ecosystem (`Point(1, 2)`). ES classes\n// cannot be called, so export a thin function that forwards to the class while\n// keeping `instanceof`, the prototype and the static members intact.\nmodule.exports = function callableWithoutNew (Class) {\n  function Callable (...args) {\n    return new Class(...args)\n  }\n  Callable.prototype = Class.prototype\n  Object.setPrototypeOf(Callable, Class)\n  Object.defineProperty(Callable, 'name', {value: Class.name})\n  return Callable\n}\n"],
+  "mappings": "AAKA,OAAO,UAAU,SAAS,mBAAoB,OAAO;AACnD,WAAS,YAAa,MAAM;AAC1B,WAAO,IAAI,MAAM,GAAG,IAAI;AAAA,EAC1B;AACA,WAAS,YAAY,MAAM;AAC3B,SAAO,eAAe,UAAU,KAAK;AACrC,SAAO,eAAe,UAAU,QAAQ,EAAC,OAAO,MAAM,KAAI,CAAC;AAC3D,SAAO;AACT;",
+  "names": []
+}
