@@ -1,4 +1,5 @@
 const path = require('path');
+const fs = require('fs');
 const binding = require('node-gyp-build')(path.join(__dirname));
 
 const util = require('util')
@@ -645,7 +646,12 @@ binding._setLanguageResolver(language => {
     symbols.push('tree_sitter_' + name, 'tree_sitter_' + name.replace(/-/g, '_'));
   }
 
-  external = binding._languageFromLibrary(binary.filename, symbols);
+  // dlopen cannot read inside an asar archive: native files of a packaged app
+  // live in the sibling `.asar.unpacked` folder.
+  const unpacked = binary.filename.replace(/\.asar([\\/])/, '.asar.unpacked$1');
+  const filename = unpacked !== binary.filename && fs.existsSync(unpacked) ? unpacked : binary.filename;
+
+  external = binding._languageFromLibrary(filename, symbols);
   if (external) legacyLanguages.set(language, external);
   return external;
 });

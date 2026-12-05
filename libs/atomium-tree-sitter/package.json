@@ -1,6 +1,6 @@
 {
   "name": "atomium-tree-sitter",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Incremental parsers for node",
   "author": {
     "name": "Stepan Kutaj",
