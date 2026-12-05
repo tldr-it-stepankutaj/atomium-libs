@@ -31,3 +31,10 @@ Every push to `main` also publishes the libraries as `@tldr-it-stepankutaj/atomi
 `@atomium/watcher` -> `@tldr-it-stepankutaj/atomium-watcher`). Consume them with an npm alias, e.g. in `package.json`:
 `"git-utils": "npm:@tldr-it-stepankutaj/atomium-git-utils@1.0.1"` plus `.npmrc`:
 `@tldr-it-stepankutaj:registry=https://npm.pkg.github.com`.
+
+## Contributing, changelog, license
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md) and [SECURITY.md](SECURITY.md).
+Released under the [MIT license](LICENSE.md); upstream authors are kept in each library's `package.json` and license.
+Related: [atomium](https://github.com/tldr-it-stepankutaj/atomium), [apm](https://github.com/tldr-it-stepankutaj/apm),
+[atomium-packages](https://github.com/tldr-it-stepankutaj/atomium-packages).

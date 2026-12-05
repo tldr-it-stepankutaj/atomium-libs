@@ -1,0 +1,12 @@
+#!/bin/sh
+# Optional local check (enable once: git config core.hooksPath .githooks).
+# Validates the message against Conventional Commits; the same rules run in CI.
+msg=$(head -n1 "$1")
+case "$msg" in
+  Merge*|Revert*|fixup!*|squash!*) exit 0 ;;
+esac
+echo "$msg" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: .+' || {
+  echo "Commit message must follow Conventional Commits, e.g. 'fix(scope): short summary'" >&2
+  echo "Types: feat fix docs style refactor perf test build ci chore revert" >&2
+  exit 1
+}
