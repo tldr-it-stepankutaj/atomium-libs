@@ -17,20 +17,31 @@
     "vendor",
     "prebuilds"
   ],
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/atom/superstring.git"
-  },
   "keywords": [
     "text",
     "data-structure"
   ],
-  "author": "Nathan Sobo <nathan@github.com>",
-  "license": "MIT",
-  "bugs": {
-    "url": "https://github.com/atom/superstring/issues"
+  "author": {
+    "name": "Stepan Kutaj",
+    "email": "stepan.kutaj@tldr-it.com",
+    "url": "https://www.tldr-it.com"
   },
-  "homepage": "https://github.com/atom/superstring",
+  "contributors": [
+    {
+      "name": "Nathan Sobo",
+      "email": "nathan@github.com"
+    }
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tldr-it-stepankutaj/atomium-libs.git",
+    "directory": "libs/atomium-superstring"
+  },
+  "bugs": {
+    "url": "https://github.com/tldr-it-stepankutaj/atomium-libs/issues"
+  },
+  "homepage": "https://github.com/tldr-it-stepankutaj/atomium-libs/tree/main/libs/atomium-superstring#readme",
   "dependencies": {
     "node-addon-api": "^8.5.0",
     "node-gyp-build": "^4.8.4"

@@ -2,12 +2,26 @@
   "name": "atomium-tree-sitter",
   "version": "1.0.0",
   "description": "Incremental parsers for node",
-  "author": "Max Brunsfeld",
+  "author": {
+    "name": "Stepan Kutaj",
+    "email": "stepan.kutaj@tldr-it.com",
+    "url": "https://www.tldr-it.com"
+  },
+  "contributors": [
+    {
+      "name": "Max Brunsfeld"
+    }
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "http://github.com/tree-sitter/node-tree-sitter.git"
+    "url": "git+https://github.com/tldr-it-stepankutaj/atomium-libs.git",
+    "directory": "libs/atomium-tree-sitter"
   },
+  "bugs": {
+    "url": "https://github.com/tldr-it-stepankutaj/atomium-libs/issues"
+  },
+  "homepage": "https://github.com/tldr-it-stepankutaj/atomium-libs/tree/main/libs/atomium-tree-sitter#readme",
   "keywords": [
     "parser",
     "lexer"

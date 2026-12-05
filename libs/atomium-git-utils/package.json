@@ -3,24 +3,30 @@
   "description": "A package for using Git repositories",
   "version": "1.0.0",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tldr-it-stepankutaj/atomium-libs.git",
+    "directory": "libs/atomium-git-utils"
+  },
+  "bugs": {
+    "url": "https://github.com/tldr-it-stepankutaj/atomium-libs/issues"
+  },
+  "homepage": "https://github.com/tldr-it-stepankutaj/atomium-libs/tree/main/libs/atomium-git-utils#readme",
   "author": {
-    "name": "Kevin Sawicki",
-    "email": "kevin@github.com"
+    "name": "Stepan Kutaj",
+    "email": "stepan.kutaj@tldr-it.com",
+    "url": "https://www.tldr-it.com"
   },
   "contributors": [
     {
       "name": "Garen J. Torikian",
       "email": "gjtorikian@gmail.com"
+    },
+    {
+      "name": "Kevin Sawicki",
+      "email": "kevin@github.com"
     }
   ],
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/atom/git-utils.git"
-  },
-  "bugs": {
-    "url": "https://github.com/atom/git-utils/issues"
-  },
-  "homepage": "http://atomium.github.io/git-utils",
   "keywords": [
     "git",
     "libgit2",

@@ -1,4 +1,12 @@
-# SpellChecker Node Module [![Build Status](https://travis-ci.org/atomium/node-spellchecker.svg?branch=master)](https://travis-ci.org/atomium/node-spellchecker) [![Build status](https://ci.appveyor.com/api/projects/status/up294b734wagwlaw/branch/master?svg=true)](https://ci.appveyor.com/project/kevinsawicki/node-spellchecker/branch/master)
+##### This is a library used by [Atomium](https://github.com/tldr-it-stepankutaj/atomium), a community fork of Atom. The original Atom repositories were archived by GitHub on December 15, 2022.
+
+# SpellChecker Node Module
+
+[![CI](https://github.com/tldr-it-stepankutaj/atomium-libs/actions/workflows/build-publish.yml/badge.svg)](https://github.com/tldr-it-stepankutaj/atomium-libs/actions/workflows/build-publish.yml)
+[![version](https://img.shields.io/github/package-json/v/tldr-it-stepankutaj/atomium-libs?filename=libs%2Fatomium-spellchecker%2Fpackage.json&label=version&color=5B4FE9)](https://github.com/tldr-it-stepankutaj/atomium-libs/tree/main/libs/atomium-spellchecker)
+[![GitHub Packages](https://img.shields.io/badge/GitHub%20Packages-@tldr--it--stepankutaj%2Fatomium--spellchecker-24292f?logo=github)](https://github.com/tldr-it-stepankutaj/atomium-libs/pkgs/npm/atomium-spellchecker)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/tldr-it-stepankutaj/atomium-libs/blob/main/libs/atomium-spellchecker/LICENSE.md)
+[![Atomium](https://img.shields.io/badge/part%20of-Atomium-5B4FE9.svg)](https://github.com/tldr-it-stepankutaj/atomium)
 
 Native bindings to [NSSpellChecker](https://developer.apple.com/library/mac/#documentation/cocoa/reference/ApplicationKit/Classes/NSSpellChecker_Class/Reference/Reference.html), [Hunspell](http://hunspell.sourceforge.net/), or the [Windows 8 Spell Check API](https://msdn.microsoft.com/en-us/library/windows/desktop/hh869853(v=vs.85).aspx), depending on your platform. Windows 7 and below as well as Linux will rely on Hunspell.
 

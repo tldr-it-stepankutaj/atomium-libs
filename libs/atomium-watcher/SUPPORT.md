@@ -1,1 +1,1 @@
-See https://github.com/atom/atom/blob/master/SUPPORT.md
+See https://github.com/tldr-it-stepankutaj/atomium/blob/main/SUPPORT.md

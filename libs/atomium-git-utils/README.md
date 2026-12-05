@@ -1,6 +1,13 @@
-##### Atomium and all repositories under Atomium will be archived on December 15, 2022. Learn more in our [official announcement](https://github.blog/2022-06-08-sunsetting-atom/)
- # Git Node module [![CI](https://github.com/atom/git-utils/actions/workflows/ci.yml/badge.svg)](https://github.com/atom/git-utils/actions/workflows/ci.yml)
+##### This is a library used by [Atomium](https://github.com/tldr-it-stepankutaj/atomium), a community fork of Atom. The original Atom repositories were archived by GitHub on December 15, 2022.
 
+##### Atomium and all repositories under Atomium will be archived on December 15, 2022. Learn more in our [official announcement](https://github.blog/2022-06-08-sunsetting-atom/)
+ # Git Node module
+
+[![CI](https://github.com/tldr-it-stepankutaj/atomium-libs/actions/workflows/build-publish.yml/badge.svg)](https://github.com/tldr-it-stepankutaj/atomium-libs/actions/workflows/build-publish.yml)
+[![version](https://img.shields.io/github/package-json/v/tldr-it-stepankutaj/atomium-libs?filename=libs%2Fatomium-git-utils%2Fpackage.json&label=version&color=5B4FE9)](https://github.com/tldr-it-stepankutaj/atomium-libs/tree/main/libs/atomium-git-utils)
+[![GitHub Packages](https://img.shields.io/badge/GitHub%20Packages-@tldr--it--stepankutaj%2Fatomium--git--utils-24292f?logo=github)](https://github.com/tldr-it-stepankutaj/atomium-libs/pkgs/npm/atomium-git-utils)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/tldr-it-stepankutaj/atomium-libs/blob/main/libs/atomium-git-utils/LICENSE.md)
+[![Atomium](https://img.shields.io/badge/part%20of-Atomium-5B4FE9.svg)](https://github.com/tldr-it-stepankutaj/atomium)
 
 Helpers for working with Git repositories built natively on top of
 [libgit2](http://libgit2.github.com).

@@ -2,16 +2,22 @@
   "main": "./lib/spellchecker.js",
   "name": "atomium-spellchecker",
   "description": "Bindings to native spellchecker",
+  "author": {
+    "name": "Stepan Kutaj",
+    "email": "stepan.kutaj@tldr-it.com",
+    "url": "https://www.tldr-it.com"
+  },
   "version": "1.0.0",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/atom/node-spellchecker.git"
+    "url": "git+https://github.com/tldr-it-stepankutaj/atomium-libs.git",
+    "directory": "libs/atomium-spellchecker"
   },
   "bugs": {
-    "url": "https://github.com/atom/node-spellchecker/issues"
+    "url": "https://github.com/tldr-it-stepankutaj/atomium-libs/issues"
   },
-  "homepage": "http://atomium.github.io/node-spellchecker",
+  "homepage": "https://github.com/tldr-it-stepankutaj/atomium-libs/tree/main/libs/atomium-spellchecker#readme",
   "scripts": {
     "build": "prebuildify --napi --strip",
     "build:dev": "node-gyp rebuild",

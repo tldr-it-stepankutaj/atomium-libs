@@ -1,10 +1,12 @@
+##### This is a library used by [Atomium](https://github.com/tldr-it-stepankutaj/atomium), a community fork of Atom. The original Atom repositories were archived by GitHub on December 15, 2022.
+
 # Superstring
-[![macOS Build Status](https://circleci.com/gh/atomium/superstring/tree/master.svg?style=shield)](https://circleci.com/gh/atomium/superstring)
-[![linux Build Status](https://travis-ci.org/atomium/superstring.svg?branch=master)](https://travis-ci.org/atomium/superstring)
-[![Windows Build Status](https://ci.appveyor.com/api/projects/status/n5pack4yk7w80fso/branch/master?svg=true)](https://ci.appveyor.com/project/Atomium/superstring/branch/master)
-[![Dependency Status](https://david-dm.org/atomium/superstring.svg)](https://david-dm.org/atomium/superstring)
 
-
+[![CI](https://github.com/tldr-it-stepankutaj/atomium-libs/actions/workflows/build-publish.yml/badge.svg)](https://github.com/tldr-it-stepankutaj/atomium-libs/actions/workflows/build-publish.yml)
+[![version](https://img.shields.io/github/package-json/v/tldr-it-stepankutaj/atomium-libs?filename=libs%2Fatomium-superstring%2Fpackage.json&label=version&color=5B4FE9)](https://github.com/tldr-it-stepankutaj/atomium-libs/tree/main/libs/atomium-superstring)
+[![GitHub Packages](https://img.shields.io/badge/GitHub%20Packages-@tldr--it--stepankutaj%2Fatomium--superstring-24292f?logo=github)](https://github.com/tldr-it-stepankutaj/atomium-libs/pkgs/npm/atomium-superstring)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/tldr-it-stepankutaj/atomium-libs/blob/main/libs/atomium-superstring/LICENSE.md)
+[![Atomium](https://img.shields.io/badge/part%20of-Atomium-5B4FE9.svg)](https://github.com/tldr-it-stepankutaj/atomium)
 
 Native library at the core of Atomium's text editor.
 

@@ -13,11 +13,6 @@
     "lint:cpp": "script/c++-lint",
     "format:cpp": "script/c++-format"
   },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/atom/watcher.git"
-  },
-  "bugs": "https://github.com/atom/watcher/issues",
   "keywords": [
     "filewatch",
     "watcher",
@@ -26,8 +21,26 @@
     "fsevents",
     "readdirectorychangesw"
   ],
-  "author": "GitHub",
+  "author": {
+    "name": "Stepan Kutaj",
+    "email": "stepan.kutaj@tldr-it.com",
+    "url": "https://www.tldr-it.com"
+  },
+  "contributors": [
+    {
+      "name": "GitHub"
+    }
+  ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tldr-it-stepankutaj/atomium-libs.git",
+    "directory": "libs/atomium-watcher"
+  },
+  "bugs": {
+    "url": "https://github.com/tldr-it-stepankutaj/atomium-libs/issues"
+  },
+  "homepage": "https://github.com/tldr-it-stepankutaj/atomium-libs/tree/main/libs/atomium-watcher#readme",
   "files": [
     "binding.gyp",
     "lib",

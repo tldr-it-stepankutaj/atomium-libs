@@ -1,10 +1,15 @@
+##### This is a library used by [Atomium](https://github.com/tldr-it-stepankutaj/atomium), a community fork of Atom. The original Atom repositories were archived by GitHub on December 15, 2022.
+
 # Atomium Filesystem Watcher
 
-[![Greenkeeper badge](https://badges.greenkeeper.io/atomium/watcher.svg)](https://greenkeeper.io/)
+[![CI](https://github.com/tldr-it-stepankutaj/atomium-libs/actions/workflows/build-publish.yml/badge.svg)](https://github.com/tldr-it-stepankutaj/atomium-libs/actions/workflows/build-publish.yml)
+[![version](https://img.shields.io/github/package-json/v/tldr-it-stepankutaj/atomium-libs?filename=libs%2Fatomium-watcher%2Fpackage.json&label=version&color=5B4FE9)](https://github.com/tldr-it-stepankutaj/atomium-libs/tree/main/libs/atomium-watcher)
+[![GitHub Packages](https://img.shields.io/badge/GitHub%20Packages-@tldr--it--stepankutaj%2Fatomium--watcher-24292f?logo=github)](https://github.com/tldr-it-stepankutaj/atomium-libs/pkgs/npm/atomium-watcher)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/tldr-it-stepankutaj/atomium-libs/blob/main/libs/atomium-watcher/LICENSE.md)
+[![Atomium](https://img.shields.io/badge/part%20of-Atomium-5B4FE9.svg)](https://github.com/tldr-it-stepankutaj/atomium)
 
 | Linux | Windows | MacOS |
 |:------|:-------:|------:|
-| [![Build Status](https://travis-ci.org/atomium/watcher.svg?branch=master)](https://travis-ci.org/atomium/watcher) | [![Build status](https://ci.appveyor.com/api/projects/status/xgm4eg6hbj53cpkl/branch/master?svg=true)](https://ci.appveyor.com/project/Atomium/watcher/branch/master) | [![CircleCI](https://circleci.com/gh/atomium/watcher/tree/master.svg?style=svg)](https://circleci.com/gh/atomium/watcher/tree/master) |
 
 **@atomium/watcher** is a filesystem watching library for Node.js built to power [Atomium](https://atomium.app). It prioritizes:
 

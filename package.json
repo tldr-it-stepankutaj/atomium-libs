@@ -2,6 +2,14 @@
   "name": "atomium-libs",
   "private": true,
   "version": "1.0.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tldr-it-stepankutaj/atomium-libs.git"
+  },
+  "bugs": {
+    "url": "https://github.com/tldr-it-stepankutaj/atomium-libs/issues"
+  },
+  "homepage": "https://github.com/tldr-it-stepankutaj/atomium-libs#readme",
   "scripts": {
     "pack": "node script/pack.js"
   },

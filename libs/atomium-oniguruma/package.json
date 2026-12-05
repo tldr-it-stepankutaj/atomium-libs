@@ -2,15 +2,12 @@
   "main": "./src/oniguruma.js",
   "name": "atomium-oniguruma",
   "description": "oniguruma regular expression library",
+  "author": {
+    "name": "Stepan Kutaj",
+    "email": "stepan.kutaj@tldr-it.com",
+    "url": "https://www.tldr-it.com"
+  },
   "version": "1.0.0",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/atom/node-oniguruma.git"
-  },
-  "bugs": {
-    "url": "https://github.com/atom/node-oniguruma/issues"
-  },
-  "homepage": "http://atomium.github.io/node-oniguruma",
   "keywords": [
     "regex",
     "regexp",
@@ -44,5 +41,14 @@
   "engines": {
     "node": ">=18"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tldr-it-stepankutaj/atomium-libs.git",
+    "directory": "libs/atomium-oniguruma"
+  },
+  "bugs": {
+    "url": "https://github.com/tldr-it-stepankutaj/atomium-libs/issues"
+  },
+  "homepage": "https://github.com/tldr-it-stepankutaj/atomium-libs/tree/main/libs/atomium-oniguruma#readme"
 }

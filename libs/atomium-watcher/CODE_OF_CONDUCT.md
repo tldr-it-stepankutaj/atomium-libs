@@ -1,1 +1,1 @@
-See https://github.com/atom/atom/blob/master/CODE_OF_CONDUCT.md
+See https://github.com/tldr-it-stepankutaj/atomium/blob/main/CODE_OF_CONDUCT.md

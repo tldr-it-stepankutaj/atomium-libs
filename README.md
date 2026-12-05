@@ -1,13 +1,20 @@
 # atomium-libs
 
+[![CI](https://github.com/tldr-it-stepankutaj/atomium-libs/actions/workflows/build-publish.yml/badge.svg)](https://github.com/tldr-it-stepankutaj/atomium-libs/actions/workflows/build-publish.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE.md)
+[![last commit](https://img.shields.io/github/last-commit/tldr-it-stepankutaj/atomium-libs?color=5B4FE9)](https://github.com/tldr-it-stepankutaj/atomium-libs/commits/main)
+
 Node / native libraries that Atomium depends on and that are not Atomium packages (they are consumed through
 `npm install`, not `apm install`). One folder per library in `libs/`:
 
-text-buffer, git-utils, oniguruma, superstring, spellchecker, tree-sitter, @atomium/watcher, @atomium/nsfw, @atomium/fuzzy-native.
+`atomium-text-buffer`, `atomium-git-utils`, `atomium-oniguruma`, `atomium-superstring`, `atomium-spellchecker`, `atomium-tree-sitter`,
+`atomium-watcher` (`@atomium/watcher`), `atomium-nsfw` (`@atomium/nsfw`), `atomium-fuzzy-native` (`@atomium/fuzzy-native`).
+Atomium installs them under their old names through npm aliases (`"oniguruma": "npm:@tldr-it-stepankutaj/atomium-oniguruma@1.0.0"`), because
+third-party packages `require('oniguruma')`, `require('text-buffer')`, ...
 
 The native ones are the patched copies from `atomium/vendor/*.tgz` (unpacked); see `PATCHES.md` and `notes/`.
-They were built for Electron 45 on macOS arm64 only. A pipeline that builds prebuilds for macOS, Linux and
-Windows and publishes tarballs is NOT written yet.
+The CI (`build-publish.yml`) compiles them for macOS, Linux and Windows; the Linux/Windows builds were fixed after the first CI runs
+(see `PATCHES.md`). Prebuilt binaries are checked into the tarballs only for the platforms CI builds.
 
 ## Build and publish
 

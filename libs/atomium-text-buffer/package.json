@@ -2,6 +2,11 @@
   "name": "atomium-text-buffer",
   "version": "1.0.0",
   "description": "A container for large mutable strings with annotated regions (Atomium fork of atom/text-buffer)",
+  "author": {
+    "name": "Stepan Kutaj",
+    "email": "stepan.kutaj@tldr-it.com",
+    "url": "https://www.tldr-it.com"
+  },
   "main": "./lib/text-buffer",
   "scripts": {
     "build": "node script/build.js",
@@ -9,14 +14,16 @@
     "test": "node script/test.js",
     "bench": "npm run build && node benchmarks/index"
   },
+  "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tldr-it-stepankutaj/atomium-text-buffer.git"
+    "url": "git+https://github.com/tldr-it-stepankutaj/atomium-libs.git",
+    "directory": "libs/atomium-text-buffer"
   },
   "bugs": {
-    "url": "https://github.com/tldr-it-stepankutaj/atomium-text-buffer/issues"
+    "url": "https://github.com/tldr-it-stepankutaj/atomium-libs/issues"
   },
-  "license": "MIT",
+  "homepage": "https://github.com/tldr-it-stepankutaj/atomium-libs/tree/main/libs/atomium-text-buffer#readme",
   "devDependencies": {
     "@types/node": "^24.0.0",
     "dedent": "^1.7.0",

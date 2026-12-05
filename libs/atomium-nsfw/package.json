@@ -9,15 +9,26 @@
     "test": "node --test test/",
     "typecheck": "tsc --noEmit -p ."
   },
+  "author": {
+    "name": "Stepan Kutaj",
+    "email": "stepan.kutaj@tldr-it.com",
+    "url": "https://www.tldr-it.com"
+  },
+  "contributors": [
+    {
+      "name": "Axosoft, LLC"
+    }
+  ],
+  "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/axosoft/node-simple-file-watcher.git"
+    "url": "git+https://github.com/tldr-it-stepankutaj/atomium-libs.git",
+    "directory": "libs/atomium-nsfw"
   },
-  "author": "Axosoft, LLC",
-  "license": "MIT",
   "bugs": {
-    "url": "https://github.com/axosoft/node-simple-file-watcher/issues"
+    "url": "https://github.com/tldr-it-stepankutaj/atomium-libs/issues"
   },
+  "homepage": "https://github.com/tldr-it-stepankutaj/atomium-libs/tree/main/libs/atomium-nsfw#readme",
   "files": [
     "binding.gyp",
     "lib/src",
@@ -25,7 +36,6 @@
     "includes",
     "prebuilds"
   ],
-  "homepage": "https://github.com/axosoft/node-simple-file-watcher",
   "dependencies": {
     "fs-extra": "^7.0.0",
     "node-addon-api": "^8.5.0",

@@ -1,1 +1,1 @@
-See https://github.com/atom/atom/blob/master/CONTRIBUTING.md
+See https://github.com/tldr-it-stepankutaj/atomium/blob/main/CONTRIBUTING.md

@@ -44,15 +44,15 @@ macOS arm64 only; Linux and Windows branches are NOT compiled/tested yet.
 ## Linux / Windows compile fixes (found by the CI native job)
 Verified: macOS arm64 (local), Linux (Debian trixie, GCC 14, arm64, in Docker, all 8 native libs).
 **Windows is verified only by CI** (cannot be built locally).
-- `libs/oniguruma/binding.gyp`: GCC >= 14 makes `-Wincompatible-pointer-types` etc. hard errors in the old C of
+- `libs/atomium-oniguruma/binding.gyp`: GCC >= 14 makes `-Wincompatible-pointer-types` etc. hard errors in the old C of
   `regparse.c`; added `cflags_c: -Wno-error=incompatible-pointer-types / implicit-function-declaration / int-conversion` (linux).
-- `libs/oniguruma/binding.gyp`: GCC >= 15 (Ubuntu 26.04 runner) defaults to C23, where `int (*f)()` means `(void)`, so
+- `libs/atomium-oniguruma/binding.gyp`: GCC >= 15 (Ubuntu 26.04 runner) defaults to C23, where `int (*f)()` means `(void)`, so
   `st.c` fails ("too many arguments to function"); added `-std=gnu17` to linux `cflags_c` (verified with `gcc:15` in Docker).
-- `libs/superstring/src/core/{regex,patch,text,text-slice,text-buffer}.h`: added `#include <cstdint>` (`uint32_t` was undeclared with new libstdc++).
+- `libs/atomium-superstring/src/core/{regex,patch,text,text-slice,text-buffer}.h`: added `#include <cstdint>` (`uint32_t` was undeclared with new libstdc++).
 - `libs/atomium-fuzzy-native/src/MatcherBase.h`: added `#include <cstdint>` (`uint32_t`/`uint64_t` undeclared with GCC 15 / new libstdc++).
 - `libs/atomium-watcher/src/worker/linux/cookie_jar.h`: the `Cookie(ChannelID, std::string&&, EntryKind)` declaration now carries `noexcept`
   like its definition (GCC 15: "different exception specifier").
-- `libs/spellchecker/src/spellchecker_win.cc`: `std::wstring& wword = ToWString(word)` bound a temporary to a
+- `libs/atomium-spellchecker/src/spellchecker_win.cc`: `std::wstring& wword = ToWString(word)` bound a temporary to a
   non-const reference (MSVC C2440) -> `std::wstring wword`.
 - `libs/atomium-watcher/src/helper/windows/helper.h`: the 1-argument `windows_error_result` called the 2-argument overload
   declared after it (MSVC C2672); added a forward declaration with the default template argument.

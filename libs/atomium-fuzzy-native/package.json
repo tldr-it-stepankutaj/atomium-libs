@@ -21,9 +21,27 @@
     "matcher",
     "string"
   ],
-  "author": "Hanson Wang (hanson.wng@gmail.com)",
-  "repository": "https://github.com/atom/fuzzy-native",
+  "author": {
+    "name": "Stepan Kutaj",
+    "email": "stepan.kutaj@tldr-it.com",
+    "url": "https://www.tldr-it.com"
+  },
+  "contributors": [
+    {
+      "name": "Hanson Wang",
+      "email": "hanson.wng@gmail.com"
+    }
+  ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tldr-it-stepankutaj/atomium-libs.git",
+    "directory": "libs/atomium-fuzzy-native"
+  },
+  "bugs": {
+    "url": "https://github.com/tldr-it-stepankutaj/atomium-libs/issues"
+  },
+  "homepage": "https://github.com/tldr-it-stepankutaj/atomium-libs/tree/main/libs/atomium-fuzzy-native#readme",
   "dependencies": {
     "node-addon-api": "^8.5.0",
     "node-gyp-build": "^4.8.4"
