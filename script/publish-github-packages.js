@@ -5,7 +5,8 @@
 //
 // GitHub Packages only accepts scoped names (@<owner>/<name>), but Atomium identifies packages by their plain
 // folder/package name (tree-view, one-dark-ui). So the source stays unscoped and a copy with the scoped name is
-// published:  tree-view -> @<owner>/tree-view,  @atomium/watcher -> @<owner>/atomium-watcher.
+// published:  tree-view -> @<owner>/atomium-tree-view,  @atomium/watcher -> @<owner>/atomium-watcher.
+// Published public (the repository field links the package to the public repo).
 // Owner: GITHUB_REPOSITORY_OWNER (set in Actions). Auth: NODE_AUTH_TOKEN (Actions: ${{ github.token }}).
 // Versions that already exist are skipped, so it is safe to run on every push.
 const fs = require('fs');
@@ -28,7 +29,7 @@ for (const dir of fs.readdirSync(root)) {
   if (!fs.existsSync(path.join(src, 'package.json')) || (only.length && !only.includes(dir))) continue;
   const meta = JSON.parse(fs.readFileSync(path.join(src, 'package.json'), 'utf8'));
   const flat = meta.name.replace(/^@/, '').replace('/', '-');
-  const scoped = `@${owner}/${flat}`;
+  const scoped = `@${owner}/${flat.startsWith('atomium-') ? flat : 'atomium-' + flat}`;
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ghpkg-'));
   fs.cpSync(src, tmp, {recursive: true, filter: s => !/[\\/]node_modules([\\/]|$)/.test(s)});
@@ -40,7 +41,7 @@ for (const dir of fs.readdirSync(root)) {
   delete j.private;
   fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify(j, null, 2) + '\n');
 
-  const r = spawnSync(npm, ['publish', '--ignore-scripts', '--access', 'restricted', ...(dry ? ['--dry-run'] : [])],
+  const r = spawnSync(npm, ['publish', '--ignore-scripts', '--access', 'public', ...(dry ? ['--dry-run'] : [])],
     {cwd: tmp, encoding: 'utf8', shell: process.platform === 'win32'});
   const out = `${r.stdout}${r.stderr}`;
   if (r.status === 0) { published++; console.log(`${dry ? 'would publish' : 'published'} ${scoped}@${meta.version}`); }

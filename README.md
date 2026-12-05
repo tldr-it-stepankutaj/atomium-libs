@@ -20,7 +20,7 @@ Linux and Windows (Linux/Windows may fail, see `PATCHES.md`). Pushing a tag publ
     git tag v1.0.0 && git push --tags
 
 ## GitHub Packages (npm)
-Every push to `main` also publishes the libraries as `@tldr-it-stepankutaj/<name>` (e.g. `@tldr-it-stepankutaj/git-utils`,
+Every push to `main` also publishes the libraries as `@tldr-it-stepankutaj/atomium-<name>` (e.g. `@tldr-it-stepankutaj/atomium-git-utils`,
 `@atomium/watcher` -> `@tldr-it-stepankutaj/atomium-watcher`). Consume them with an npm alias, e.g. in `package.json`:
-`"git-utils": "npm:@tldr-it-stepankutaj/git-utils@1.0.0"` plus `.npmrc`:
+`"git-utils": "npm:@tldr-it-stepankutaj/atomium-git-utils@1.0.0"` plus `.npmrc`:
 `@tldr-it-stepankutaj:registry=https://npm.pkg.github.com`.
