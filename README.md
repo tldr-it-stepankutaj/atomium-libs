@@ -16,6 +16,15 @@ The native ones are the patched copies from `atomium/vendor/*.tgz` (unpacked); s
 The CI (`build-publish.yml`) compiles them for macOS, Linux and Windows; the Linux/Windows builds were fixed after the first CI runs
 (see `PATCHES.md`). Prebuilt binaries are checked into the tarballs only for the platforms CI builds.
 
+## Tree-sitter language ABI
+
+`atomium-tree-sitter` is node-tree-sitter 0.17.x with the core library at `TREE_SITTER_LANGUAGE_VERSION` 12: it loads
+grammars whose generated parser has language ABI **9 to 12** and rejects newer ones with
+`Incompatible language version. Compatible range: 9 - 12`. A grammar package must therefore pin a release that
+generates such a parser (check `#define LANGUAGE_VERSION` in its `src/parser.c`); for example `tree-sitter-rust` 0.17.0
+(ABI 12) works and 0.24 (ABI 14/15) does not. `tree-sitter-css` 0.19 (ABI 13) is affected too, so CSS falls back to its
+TextMate grammar. Upgrading the core would remove the limit but changes the node binding API.
+
 ## Build and publish
 
     npm run pack                    # all libs -> dist/<name>-<version>.tgz

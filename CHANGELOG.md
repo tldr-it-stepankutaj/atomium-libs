@@ -6,6 +6,9 @@ vendored upstream code are in [PATCHES.md](PATCHES.md).
 
 ## [Unreleased]
 
+### Changed
+- `README.md` documents the language ABI range (9-12) that `atomium-tree-sitter` accepts and what that means for grammar packages.
+
 ## [1.0.1] - 2026-12-05
 
 ### Changed
